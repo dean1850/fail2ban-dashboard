@@ -2,7 +2,7 @@
 
 A live, self-hosted threat map for [fail2ban](https://github.com/fail2ban/fail2ban). Every banned IP shows up as a red dot on a world map. Click one to see where it is, who owns the network, what it tried and which jails caught it, then unban it from the card. A filterable list and an analytics page cover the history.
 
-![World map with banned IPs as red dots, arcs to home, a live feed of bans and totals across the top](docs/map.webp)
+![World map with banned IPs as red dots, arcs to home, a live feed of bans and totals across the top](docs/images/map.webp)
 
 It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager's access logs and Cloudflare's firewall events. Everything is stored in a small SQLite database, and the page updates the moment fail2ban bans someone. One container, configured from one `.env` file.
 
@@ -17,9 +17,21 @@ It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager
 - **Login** with a signed session cookie, a lockout after repeated failures, and an `auth.log` fail2ban itself can watch.
 - No external requests from your browser: fonts, map data and scripts are all served by the container.
 
-| Threats | IP card | Analytics |
+## Documentation
+
+- **[Deployment guide](docs/DEPLOYMENT.md):** installing step by step, connecting fail2ban's socket, Nginx Proxy Manager and Cloudflare, running behind a reverse proxy, Portainer, updating, backups and troubleshooting.
+- **[User guide](docs/USER-GUIDE.md):** what every screen shows and how to use it, with screenshots.
+- **[API reference](docs/API.md):** the JSON API the page uses.
+
+## Screenshots
+
+| Threat list | IP card | Analytics |
 | --- | --- | --- |
-| ![Threat list filtered by country and attack type](docs/threats.webp) | ![Info card for one IP](docs/card.webp) | ![Analytics page](docs/analytics.webp) |
+| [![Threat list filtered to active brute-force bans](docs/images/threats.webp)](docs/USER-GUIDE.md#threats) | [![Info card for one IP](docs/images/card.webp)](docs/USER-GUIDE.md#ip-card) | [![Analytics page](docs/images/analytics.webp)](docs/USER-GUIDE.md#analytics) |
+| **Login** | **Requests and Cloudflare events for an IP** | **Heatmap and repeat offenders** |
+| [![Login screen](docs/images/login.webp)](docs/USER-GUIDE.md#signing-in) | [![Lower part of the IP card](docs/images/card-requests.webp)](docs/USER-GUIDE.md#ip-card) | [![Analytics heatmap, new versus returning attackers and repeat offenders](docs/images/analytics-more.webp)](docs/USER-GUIDE.md#analytics) |
+
+![The dashboard on a phone: figures, map with live feed, and an IP card](docs/images/phone.webp)
 
 ## Quick start
 
@@ -35,95 +47,26 @@ docker compose up -d
 
 Open `http://<server-ip>:8070`. The first start downloads the free DB-IP location databases and reads fail2ban's whole log, rotated files included, so give it a minute.
 
+Not sure where fail2ban's log is, or want the socket, Nginx Proxy Manager, Cloudflare and a login set up too? Follow the [deployment guide](docs/DEPLOYMENT.md).
+
 Want to look first? `docker run --rm -p 8070:8070 -e DEMO_MODE=true ghcr.io/dean1850/fail2ban-dashboard` runs it with made-up attacks.
 
 ## Connecting your setup
 
-Everything except the log is optional, and each source lights up in the header once it works.
+Only fail2ban's log is required. Everything else is optional, and each source lights up in the header once it works. The [deployment guide](docs/DEPLOYMENT.md) walks through each one:
 
-### fail2ban's log (required)
+| Source | What it adds | Set in `.env` |
+| --- | --- | --- |
+| [fail2ban's log](docs/DEPLOYMENT.md#step-1-find-fail2bans-log) | The full history of bans and failed attempts | `FAIL2BAN_LOG_DIR`, `TZ` |
+| [fail2ban's socket](docs/DEPLOYMENT.md#fail2bans-socket-live-bans-and-the-unban-button) | Exact ban expiry, live jail counters, ban and unban | `FAIL2BAN_RUN_DIR` |
+| [Nginx Proxy Manager](docs/DEPLOYMENT.md#nginx-proxy-managers-access-logs) | The URLs, user agents and status codes behind each attack | `NPM_LOG_DIR` |
+| [Cloudflare](docs/DEPLOYMENT.md#cloudflare-firewall-events) | Blocks and challenges at Cloudflare's edge (Free plan works) | `CF_API_TOKEN`, `CF_ZONE_IDS` |
+| [Login](docs/DEPLOYMENT.md#login-and-safety) | A password, and the ban and unban buttons | `DASHBOARD_PASSWORD` |
+| [Home location](docs/DEPLOYMENT.md#map-location-and-names) | Arcs from each attacker to you | `HOME_LAT`, `HOME_LON` |
 
-Point `FAIL2BAN_LOG_DIR` at the folder holding `fail2ban.log`:
+Set `TZ` to the same time zone fail2ban uses: its log has local times without a zone. The default log format and the verbose `-vv` format (LinuxServer.io's `VERBOSITY=-vv`) both work.
 
-| fail2ban runs | `FAIL2BAN_LOG_DIR` |
-| --- | --- |
-| LinuxServer.io container | `<its /config folder>/log/fail2ban`, for example `/home/you/fail2ban/config/log/fail2ban` |
-| On the host | `/var/log` |
-
-Set `TZ` to the same time zone fail2ban uses: its log has local times without a zone. The default log format and the verbose `-vv` format (LinuxServer.io's `VERBOSITY=-vv`) both work. From `-vvv` up fail2ban leaves the date off its lines, so the dashboard can't read them.
-
-From the log alone you get the full history and the current bans. Rotated logs, including `.gz`, are imported on the first start.
-
-### fail2ban's socket: live bans and the unban button
-
-With fail2ban's control socket the dashboard shows exact ban expiry times and live jail counters, and can ban and unban. For the LinuxServer.io container, share its socket folder with the host by adding one line to **fail2ban's** compose file and recreating it:
-
-```yaml
-    volumes:
-      - /home/you/fail2ban/config:/config
-      - /home/you/fail2ban/run:/var/run/fail2ban    # add this
-```
-
-```bash
-docker compose up -d
-```
-
-Then set `FAIL2BAN_RUN_DIR=/home/you/fail2ban/run` in the dashboard's `.env`. For fail2ban on the host, use `FAIL2BAN_RUN_DIR=/var/run/fail2ban`.
-
-The socket gives full control of fail2ban, and only root can use it, which is why the dashboard container runs as root. Ban and unban also need `DASHBOARD_PASSWORD` set: without a login the dashboard stays read-only.
-
-### Nginx Proxy Manager's access logs
-
-Set `NPM_LOG_DIR` to NPM's log folder (`<NPM data folder>/logs`, the one you mount into fail2ban at `/remotelogs/nginxpm`). The dashboard then shows the URLs, user agents and status codes behind each attack. Requests from IPs fail2ban never flags are dropped after 48 hours.
-
-If your domains go through Cloudflare's proxy, NPM logs Cloudflare's addresses instead of the visitor's unless real-IP is set up. Then fail2ban bans Cloudflare, and the dashboard shows a warning. A common fix is to add `real_ip_header CF-Connecting-IP;` to each proxy host's **Advanced** tab (NPM already trusts Cloudflare's address ranges).
-
-### Cloudflare firewall events
-
-Blocks and challenges at Cloudflare's edge show up as violet dots. The Free plan works.
-
-1. In the Cloudflare dashboard go to **My Profile › API Tokens › Create Token › Create Custom Token**.
-2. Give it the permission **Zone › Analytics › Read** and, under Zone Resources, the zones you want.
-3. Put the token in `CF_API_TOKEN` and the zone IDs (on each domain's Overview page) in `CF_ZONE_IDS`, comma-separated.
-
-The dashboard fetches up to the last 24 hours on first start (as far back as your plan keeps), then polls every 2 minutes.
-
-### Map, location and names
-
-- **Location and network owner** come from [DB-IP](https://db-ip.com)'s free Lite databases, downloaded into the data folder and refreshed monthly. For a server without internet access, put your own `.mmdb` files in the data folder and set `GEOIP_CITY_FILE` and `GEOIP_ASN_FILE`.
-- **Home arcs:** set `HOME_LAT` and `HOME_LON` to draw an arc from each attacker to you. Two decimals are plenty.
-- **Reverse DNS** names are looked up in the background and cached for a week.
-- **Service and attack type** are worked out from jail names (`sshd`, `npm-jellyfin`, `nginx-botsearch`, ...). Correct any with `JAIL_LABELS=jail=Service:Attack type,...`.
-
-## Login and safety
-
-- Set `DASHBOARD_PASSWORD` to require a login. Sessions last `SESSION_HOURS` (12 by default), or 30 days with "remember me", and end when the password changes.
-- After 5 failed logins from one address in 15 minutes, that address waits. Behind a reverse proxy such as NPM, set `TRUST_PROXY=true` so failures are counted per visitor: the dashboard then takes the address from `X-Real-IP` (and from `CF-Connecting-IP` when the request came through Cloudflare).
-- To have fail2ban ban addresses that guess the password, mount the dashboard's data folder into the fail2ban container (for example `- /home/you/fail2ban-dashboard/data:/remotelogs/dashboard:ro`) and add a filter and a jail:
-
-  `filter.d/fail2ban-dashboard.local`:
-
-  ```ini
-  [Definition]
-  failregex = ^\s*fail2ban-dashboard: Failed login for '[^']*' from <HOST>$
-  ignoreregex =
-  datepattern = ^%%Y-%%m-%%d %%H:%%M:%%S
-  ```
-
-  `jail.d/fail2ban-dashboard.local`:
-
-  ```ini
-  [fail2ban-dashboard]
-  enabled  = true
-  logpath  = /remotelogs/dashboard/auth.log
-  maxretry = 5
-  findtime = 600
-  bantime  = 3600
-  ```
-
-- Without a password, keep the dashboard on your LAN or a VPN: it lists IP addresses and your services.
-
-**Behind Cloudflare's proxy, a firewall ban on your server doesn't stop a banned visitor:** their requests reach you from Cloudflare's addresses. fail2ban's `cloudflare-token` action also blocks them at Cloudflare's edge.
+Without a password, keep the dashboard on your LAN or a VPN: it lists IP addresses and your services. To reach it from outside, put it [behind Nginx Proxy Manager](docs/DEPLOYMENT.md#putting-it-behind-nginx-proxy-manager) with a login.
 
 ## Configuration
 
@@ -152,6 +95,14 @@ All settings go in `.env`; [.env.example](.env.example) lists them with explanat
 | `HTTP_RETENTION_DAYS` | `14` | Days of NPM requests to keep for flagged IPs |
 | `REFRESH_SECONDS` | `10` | Polling interval when live updates are blocked |
 | `DEMO_MODE` | `false` | Made-up attacks, no fail2ban needed |
+
+## Updating
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+Coming from version 1, or want backups? See [Updating](docs/DEPLOYMENT.md#updating) and [Backups](docs/DEPLOYMENT.md#backups) in the deployment guide.
 
 ## How it works
 
@@ -187,10 +138,6 @@ git clone --depth 1 --branch 1.1.0 https://github.com/fail2ban/fail2ban /tmp/fai
 F2B_SRC=/tmp/fail2ban python -m pytest
 ```
 
-## Upgrading from version 1
-
-Version 2 stores its data in `DATA_PATH`, so replace `docker-compose.yml` with the new one and add the new settings from `.env.example` to your `.env`. `FAIL2BAN_LOG_DIR` and `TZ` keep working as before.
-
 ## Project layout
 
 ```
@@ -211,7 +158,7 @@ app/
 ├── demo.py          demo mode
 └── static/          the page: HTML, CSS, JavaScript, fonts, map data
 tests/               pytest suite
-docs/                API reference and screenshots
+docs/                deployment guide, user guide, API reference, screenshots
 ```
 
 ## Credits

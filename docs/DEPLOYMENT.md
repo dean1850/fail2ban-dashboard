@@ -1,0 +1,413 @@
+# Deployment guide
+
+This guide takes you from nothing to a running dashboard, then through the optional extras, putting it behind a reverse proxy, updating, backups and troubleshooting. For what each screen does once it's running, see the [user guide](USER-GUIDE.md).
+
+- [What you need](#what-you-need)
+- [Step 1: find fail2ban's log](#step-1-find-fail2bans-log)
+- [Step 2: download the files](#step-2-download-the-files)
+- [Step 3: fill in `.env`](#step-3-fill-in-env)
+- [Step 4: start it and check it](#step-4-start-it-and-check-it)
+- [Step 5: connect the extras](#step-5-connect-the-extras)
+  - [fail2ban's socket: live bans and the unban button](#fail2bans-socket-live-bans-and-the-unban-button)
+  - [Nginx Proxy Manager's access logs](#nginx-proxy-managers-access-logs)
+  - [Cloudflare firewall events](#cloudflare-firewall-events)
+  - [Map, location and names](#map-location-and-names)
+- [Login and safety](#login-and-safety)
+- [Putting it behind Nginx Proxy Manager](#putting-it-behind-nginx-proxy-manager)
+- [Example: fail2ban and the dashboard in one compose file](#example-fail2ban-and-the-dashboard-in-one-compose-file)
+- [Portainer](#portainer)
+- [Without Docker](#without-docker)
+- [Updating](#updating)
+- [Backups](#backups)
+- [Troubleshooting](#troubleshooting)
+- [Uninstalling](#uninstalling)
+
+## What you need
+
+- A Linux machine with **Docker** and the **Compose plugin** (`docker compose version` should print a version). The image is built for `linux/amd64` and `linux/arm64`, so a Raspberry Pi 4 or 5 on a 64-bit OS works.
+- **fail2ban writing a log file** at its default log level, `INFO`. The [LinuxServer.io image](https://docs.linuxserver.io/images/docker-fail2ban/) and the Debian and Ubuntu packages all do out of the box. (At `NOTICE` you still get bans, but no failed attempts.)
+- Some disk space: the image is a download of about 50 MB, and the data folder holds the location databases plus a history database that grows with your traffic.
+- Outbound HTTPS from the dashboard container to `download.db-ip.com` for the free location databases (or your own `.mmdb` files, see [Map, location and names](#map-location-and-names)).
+
+Nothing has to be installed inside the fail2ban container, and the dashboard never changes fail2ban's configuration.
+
+## Step 1: find fail2ban's log
+
+The dashboard needs the **folder** on the Docker host that holds `fail2ban.log`.
+
+| fail2ban runs | The folder is usually |
+| --- | --- |
+| LinuxServer.io container | `<its /config folder>/log/fail2ban`, for example `/home/you/fail2ban/config/log/fail2ban` |
+| Installed on the host (Debian, Ubuntu) | `/var/log` |
+
+Not sure? Ask fail2ban where it logs, then look for the file:
+
+```bash
+# fail2ban in a container (the name may differ: see `docker ps`)
+docker exec fail2ban fail2ban-client get logtarget
+# fail2ban on the host
+sudo fail2ban-client get logtarget
+```
+
+For a container, the answer is a path inside the container: `/config/log/fail2ban/fail2ban.log` means `<the host folder mounted at /config>/log/fail2ban`. Check the host path with `ls -l /home/you/fail2ban/config/log/fail2ban/fail2ban.log`.
+
+Also note fail2ban's **time zone** (`TZ` in its compose file, or `timedatectl` on the host). Its log has local times without a zone, so the dashboard must use the same one.
+
+## Step 2: download the files
+
+Pick a folder for the dashboard. Its data (history database, location databases, login key) goes in a `data` folder inside it.
+
+```bash
+mkdir -p ~/fail2ban-dashboard && cd ~/fail2ban-dashboard
+curl -fsSLO https://raw.githubusercontent.com/dean1850/fail2ban-dashboard/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/dean1850/fail2ban-dashboard/main/.env.example -o .env
+```
+
+`docker-compose.yml` runs the published image `ghcr.io/dean1850/fail2ban-dashboard:latest` and takes every setting from `.env`. You shouldn't need to edit it.
+
+## Step 3: fill in `.env`
+
+Open `.env` (`nano .env`). Every setting is explained in the file. For a first run, two matter:
+
+```ini
+FAIL2BAN_LOG_DIR=/home/you/fail2ban/config/log/fail2ban
+TZ=Europe/Berlin
+```
+
+`TZ` takes a name from the [tz database](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), the same one fail2ban uses.
+
+A typical home server with fail2ban in the LinuxServer.io container, Nginx Proxy Manager and a login ends up looking like this (the extras are explained in [step 5](#step-5-connect-the-extras)):
+
+```ini
+FAIL2BAN_LOG_DIR=/home/you/fail2ban/config/log/fail2ban
+FAIL2BAN_RUN_DIR=/home/you/fail2ban/run
+NPM_LOG_DIR=/home/you/nginxproxy/data/logs
+TZ=Europe/Berlin
+DASHBOARD_PASSWORD=a-long-random-password
+TRUST_PROXY=true
+HOME_LAT=52.52
+HOME_LON=13.40
+```
+
+`.env` holds your password and tokens, so keep it private: `chmod 600 .env`.
+
+## Step 4: start it and check it
+
+```bash
+docker compose up -d
+docker compose logs -f
+```
+
+The log should show a `fail2ban-dashboard ... started` line, and `Importing rotated log ...` for each older log file. Stop following it with `Ctrl+C`. The first start downloads the location databases and reads the whole log, rotated and `.gz` files included, so give it a minute or two on a big log.
+
+Open `http://<server-ip>:8070`. The lights in the header show which sources work. Hover over one, or tap it, to see the details:
+
+![The header: a light per data source, with a tooltip on SOCKET reading "OK · 8 jails"](images/header.webp)
+
+| Light | Green means | If it isn't green |
+| --- | --- | --- |
+| **LOG** | `fail2ban.log` is being read | Check `FAIL2BAN_LOG_DIR`, see [Troubleshooting](#troubleshooting) |
+| **SOCKET** | Connected to fail2ban's control socket | Off until you share the socket, see [step 5](#fail2bans-socket-live-bans-and-the-unban-button) |
+| **GEO** | Location databases loaded | Still downloading, or no internet access |
+| **NPM** | Nginx Proxy Manager logs found | Off until you set `NPM_LOG_DIR` |
+| **CF** | Cloudflare answered | Off until you set a token and zones |
+| **DNS** | Reverse DNS lookups running | Turned off with `RDNS_ENABLED=false` |
+
+`docker compose ps` should list the container as `healthy` within a minute: the image checks `http://127.0.0.1:8070/api/health` every 30 seconds.
+
+## Step 5: connect the extras
+
+Everything except the log is optional, and each source lights up in the header once it works. After changing `.env`, apply it with `docker compose up -d`.
+
+### fail2ban's socket: live bans and the unban button
+
+With fail2ban's control socket the dashboard shows exact ban expiry times and live jail counters, and can ban and unban.
+
+**fail2ban in the LinuxServer.io container.** The socket lives inside the container, so share its folder with the host. Add one line to **fail2ban's** compose file:
+
+```yaml
+    volumes:
+      - /home/you/fail2ban/config:/config
+      - /home/you/fail2ban/run:/var/run/fail2ban    # add this
+```
+
+Recreate fail2ban and check that the socket appears on the host:
+
+```bash
+docker compose up -d                 # in fail2ban's folder
+ls -l /home/you/fail2ban/run         # should list fail2ban.sock
+```
+
+Then set `FAIL2BAN_RUN_DIR=/home/you/fail2ban/run` in the dashboard's `.env` and run `docker compose up -d` in the dashboard's folder.
+
+**fail2ban on the host.** Set `FAIL2BAN_RUN_DIR=/var/run/fail2ban`.
+
+The socket gives full control of fail2ban, and only root can use it, which is why the dashboard container runs as root. Ban and unban also need `DASHBOARD_PASSWORD` set: without a login the dashboard stays read-only.
+
+### Nginx Proxy Manager's access logs
+
+Set `NPM_LOG_DIR` to NPM's log folder: `<NPM data folder>/logs`, the one that holds files like `proxy-host-1_access.log` and that you mount into fail2ban at `/remotelogs/nginxpm`. For example, if NPM's compose file has `- /home/you/nginxproxy/data:/data`, use `NPM_LOG_DIR=/home/you/nginxproxy/data/logs`.
+
+The dashboard then shows the URLs, user agents and status codes behind each attack. Requests from IPs fail2ban never flags are dropped after 48 hours.
+
+If your domains go through Cloudflare's proxy, NPM logs Cloudflare's addresses instead of the visitor's unless real-IP is set up. Then fail2ban bans Cloudflare, and the dashboard shows a warning. A common fix is to add `real_ip_header CF-Connecting-IP;` to each proxy host's **Advanced** tab (NPM already trusts Cloudflare's address ranges).
+
+### Cloudflare firewall events
+
+Blocks and challenges at Cloudflare's edge show up as violet dots. The Free plan works.
+
+1. In the Cloudflare dashboard go to **My Profile › API Tokens › Create Token › Create Custom Token**.
+2. Give it the permission **Zone › Analytics › Read** and, under Zone Resources, the zones you want.
+3. Put the token in `CF_API_TOKEN` and the zone IDs (on each domain's Overview page) in `CF_ZONE_IDS`, comma-separated.
+
+The dashboard fetches up to the last 24 hours on first start (as far back as your plan keeps), then polls every 2 minutes. If the CF light stays amber, its tooltip shows Cloudflare's error message.
+
+### Map, location and names
+
+- **Location and network owner** come from [DB-IP](https://db-ip.com)'s free Lite databases, downloaded into the data folder and refreshed monthly. For a server without internet access, put your own `.mmdb` files (DB-IP or MaxMind GeoLite2) in the data folder and set `GEOIP_CITY_FILE` and `GEOIP_ASN_FILE` to their paths inside the container, for example `/data/GeoLite2-City.mmdb`.
+- **Home arcs:** set `HOME_LAT` and `HOME_LON` to draw an arc from each attacker to you. Two decimals are plenty. `HOME_LABEL` changes the label.
+- **Reverse DNS** names are looked up in the background and cached for a week. Turn this off with `RDNS_ENABLED=false`.
+- **Service and attack type** are worked out from jail names (`sshd`, `npm-jellyfin`, `nginx-botsearch`, ...). Correct any with `JAIL_LABELS=jail=Service:Attack type,...`, for example `JAIL_LABELS=npm-music=Navidrome:Brute force`.
+
+## Login and safety
+
+- Set `DASHBOARD_PASSWORD` to require a login. Sessions last `SESSION_HOURS` (12 by default), or 30 days with "remember me", and end when the password changes.
+- After 5 failed logins from one address in 15 minutes, that address waits. Behind a reverse proxy such as NPM, set `TRUST_PROXY=true` so failures are counted per visitor: the dashboard then takes the address from `X-Real-IP` (and from `CF-Connecting-IP` when the request came through Cloudflare).
+- To have fail2ban ban addresses that guess the password, mount the dashboard's data folder into the fail2ban container (for example `- /home/you/fail2ban-dashboard/data:/remotelogs/dashboard:ro`) and add a filter and a jail:
+
+  `filter.d/fail2ban-dashboard.local`:
+
+  ```ini
+  [Definition]
+  failregex = ^\s*fail2ban-dashboard: Failed login for '[^']*' from <HOST>$
+  ignoreregex =
+  datepattern = ^%%Y-%%m-%%d %%H:%%M:%%S
+  ```
+
+  `jail.d/fail2ban-dashboard.local`:
+
+  ```ini
+  [fail2ban-dashboard]
+  enabled  = true
+  logpath  = /remotelogs/dashboard/auth.log
+  maxretry = 5
+  findtime = 600
+  bantime  = 3600
+  ```
+
+- Without a password, keep the dashboard on your LAN or a VPN: it lists IP addresses and your services.
+
+**Behind Cloudflare's proxy, a firewall ban on your server doesn't stop a banned visitor:** their requests reach you from Cloudflare's addresses. fail2ban's `cloudflare-token` action also blocks them at Cloudflare's edge.
+
+## Putting it behind Nginx Proxy Manager
+
+To reach the dashboard on a name such as `f2b.example.com` with HTTPS:
+
+1. Set a password and `TRUST_PROXY=true` in `.env`, and run `docker compose up -d`.
+2. In NPM, **Hosts › Proxy Hosts › Add Proxy Host**:
+   - **Domain Names:** `f2b.example.com`
+   - **Scheme:** `http`, **Forward Hostname / IP:** the Docker host's LAN address (or `127.0.0.1` if NPM uses `network_mode: host`), **Forward Port:** `8070`
+   - Turn on **Block Common Exploits**. **Websockets Support** isn't needed.
+3. On the **SSL** tab, request a Let's Encrypt certificate and turn on **Force SSL** and **HTTP/2 Support**.
+4. Optionally, add an **Access List** to allow only your own networks.
+
+Live updates use Server-Sent Events. The dashboard tells nginx not to buffer them, so they work through NPM without extra settings. The header shows **LIVE** when they get through and **POLLING** when something in between buffers them; polling still works, just a little slower.
+
+Once NPM is the only way in, you can stop the port being reachable from the rest of the network. If NPM uses host networking, bind the port to the loopback address in `.env`:
+
+```ini
+DASHBOARD_PORT=127.0.0.1:8070
+```
+
+Note that ports Docker publishes bypass `ufw` rules on the host, so binding the port this way is more reliable than a firewall rule.
+
+The session cookie is marked `Secure` automatically when the request came over HTTPS, which NPM signals with `X-Forwarded-Proto`.
+
+## Example: fail2ban and the dashboard in one compose file
+
+If you're setting up fail2ban as well, this runs the LinuxServer.io fail2ban image and the dashboard together, with the socket shared and Nginx Proxy Manager's logs read by both. Change the paths and `TZ` to yours.
+
+```yaml
+services:
+  fail2ban:
+    image: lscr.io/linuxserver/fail2ban:latest
+    container_name: fail2ban
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    network_mode: host
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Berlin
+      - VERBOSITY=-vv
+    volumes:
+      - /home/you/fail2ban/config:/config
+      - /home/you/fail2ban/run:/var/run/fail2ban
+      - /var/log:/var/log:ro
+      - /home/you/nginxproxy/data/logs:/remotelogs/nginxpm:ro
+      - /home/you/fail2ban-dashboard/data:/remotelogs/dashboard:ro
+    restart: unless-stopped
+
+  fail2ban-dashboard:
+    image: ghcr.io/dean1850/fail2ban-dashboard:latest
+    container_name: fail2ban-dashboard
+    depends_on:
+      - fail2ban
+    environment:
+      - TZ=Europe/Berlin
+      - DASHBOARD_PASSWORD=${DASHBOARD_PASSWORD:?Set DASHBOARD_PASSWORD in .env}
+      - TRUST_PROXY=true
+      - HOME_LAT=52.52
+      - HOME_LON=13.40
+    ports:
+      - "8070:8070"
+    volumes:
+      - /home/you/fail2ban/config/log/fail2ban:/logs:ro
+      - /home/you/fail2ban/run:/var/run/fail2ban:ro
+      - /home/you/nginxproxy/data/logs:/npm-logs:ro
+      - /home/you/fail2ban-dashboard/data:/data
+    restart: unless-stopped
+```
+
+Put `DASHBOARD_PASSWORD=...` in a `.env` file next to it. The paths on the right-hand side of the dashboard's volumes are fixed: `/logs`, `/var/run/fail2ban`, `/npm-logs` and `/data`.
+
+## Portainer
+
+To deploy as a Portainer stack:
+
+1. **Stacks › Add stack**, and paste [docker-compose.yml](../docker-compose.yml) into the web editor.
+2. Change `env_file: .env` to `env_file: stack.env`.
+3. Under **Environment variables**, use **Load variables from .env file** with your filled-in `.env`, or add the variables one by one.
+4. Set `DATA_PATH` to an absolute path such as `/home/you/fail2ban-dashboard/data`. A relative path like `./data` would end up inside Portainer's own folder.
+5. **Deploy the stack**.
+
+## Without Docker
+
+The dashboard is a plain Python app (the image uses Python 3.13) and can run straight on the host, next to a fail2ban installed from packages:
+
+```bash
+sudo git clone https://github.com/dean1850/fail2ban-dashboard /opt/fail2ban-dashboard
+cd /opt/fail2ban-dashboard
+sudo python3 -m venv .venv
+sudo .venv/bin/pip install -r requirements.txt
+```
+
+Outside Docker the paths are set with these variables instead of volumes:
+
+| Variable | Default | Instead of the volume |
+| --- | --- | --- |
+| `F2B_LOG_FILE` | `/logs/fail2ban.log` | `FAIL2BAN_LOG_DIR` |
+| `F2B_SOCKET_FILE` | `/var/run/fail2ban/fail2ban.sock` | `FAIL2BAN_RUN_DIR` |
+| `NPM_LOG_PATH` | `/npm-logs` | `NPM_LOG_DIR` |
+| `DATA_DIR` | `/data` | `DATA_PATH` |
+
+A systemd unit, `/etc/systemd/system/fail2ban-dashboard.service`:
+
+```ini
+[Unit]
+Description=fail2ban dashboard
+After=network-online.target fail2ban.service
+
+[Service]
+WorkingDirectory=/opt/fail2ban-dashboard
+Environment=F2B_LOG_FILE=/var/log/fail2ban.log
+Environment=DATA_DIR=/var/lib/fail2ban-dashboard
+Environment=TZ=Europe/Berlin
+EnvironmentFile=-/etc/fail2ban-dashboard.env
+ExecStart=/opt/fail2ban-dashboard/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8070 --no-access-log
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Put `DASHBOARD_PASSWORD=...` and any other settings in `/etc/fail2ban-dashboard.env` (`chmod 600`), then:
+
+```bash
+sudo mkdir -p /var/lib/fail2ban-dashboard
+sudo systemctl daemon-reload
+sudo systemctl enable --now fail2ban-dashboard
+```
+
+It runs as root because fail2ban's socket only accepts root.
+
+## Updating
+
+```bash
+cd ~/fail2ban-dashboard
+docker compose pull
+docker compose up -d
+docker image prune -f      # optional: remove the old image
+```
+
+Your data stays in the data folder. New settings are listed in [.env.example](../.env.example); compare it with your `.env` after an update.
+
+To stay on a known version, replace `latest` in `docker-compose.yml` with a release tag (`2.0.0`, or `2.0` for its fixes) once releases are published, or with a commit tag such as `sha-300cda5`. All the tags are on the [package page](https://github.com/dean1850/fail2ban-dashboard/pkgs/container/fail2ban-dashboard).
+
+**Upgrading from version 1:** version 2 stores its data in `DATA_PATH`, so replace `docker-compose.yml` with the new one and add the new settings from `.env.example` to your `.env`. `FAIL2BAN_LOG_DIR` and `TZ` keep working as before.
+
+## Backups
+
+Everything the dashboard keeps is in the data folder:
+
+| File | What it is |
+| --- | --- |
+| `dashboard.db` (with `-wal` and `-shm`) | The history: bans, attempts, requests, Cloudflare events |
+| `.secret_key` | Signs login sessions. Losing it only logs everyone out |
+| `auth.log` | Failed logins, for fail2ban |
+| `geoip/` | The location databases. Downloaded again if missing |
+
+The simplest backup stops the container for a moment:
+
+```bash
+docker compose stop
+tar czf fail2ban-dashboard-$(date +%F).tar.gz data
+docker compose start
+```
+
+Or take a consistent copy of the database while it runs:
+
+```bash
+docker compose exec fail2ban-dashboard python -c "import sqlite3; s = sqlite3.connect('/data/dashboard.db'); d = sqlite3.connect('/data/backup.db'); s.backup(d); d.close()"
+```
+
+That writes `data/backup.db`. To restore, stop the container, put the backup in place as `data/dashboard.db` (delete `dashboard.db-wal` and `dashboard.db-shm`), and start it.
+
+If you lose the database, the dashboard rebuilds what it can from fail2ban's log on the next start, including rotated logs, so only older history and the NPM and Cloudflare detail are gone.
+
+## Troubleshooting
+
+Start with the header lights (hover for details) and the container's log:
+
+```bash
+docker compose logs --tail 100 fail2ban-dashboard
+docker compose exec fail2ban-dashboard ls -l /logs /var/run/fail2ban /npm-logs
+```
+
+| Symptom | Cause and fix |
+| --- | --- |
+| LOG light amber, tooltip says `/logs/fail2ban.log not found` | `FAIL2BAN_LOG_DIR` doesn't point at the folder holding `fail2ban.log`. It must be the folder, not the file. Fix it and run `docker compose up -d` |
+| `docker compose up` says `Set FAIL2BAN_LOG_DIR in .env` | `.env` is missing or not in the same folder as `docker-compose.yml` |
+| Times are a few hours off | `TZ` doesn't match fail2ban's. Set the same time zone in both |
+| Bans show up but no failed attempts | fail2ban's log level is `NOTICE` or higher, so it doesn't write the `Found` lines. Set `loglevel = INFO` under `[Definition]` in `fail2ban.local` and restart fail2ban |
+| Nothing appears although fail2ban bans | Verbosity `-vvv` or higher leaves the date off log lines. Use `VERBOSITY=-vv` or less |
+| SOCKET light off: `no socket at /var/run/fail2ban/fail2ban.sock` | The socket folder isn't shared. Check `ls -l <FAIL2BAN_RUN_DIR>` on the host lists `fail2ban.sock`. For the LinuxServer.io image, fail2ban must have been recreated after adding the `/var/run/fail2ban` volume |
+| No unban or ban buttons | They need both a login (`DASHBOARD_PASSWORD`) and a working socket |
+| Warning: no GeoIP database is loaded | The container can't reach `download.db-ip.com`. Allow outbound HTTPS, or use your own `.mmdb` files |
+| NPM light amber: `No access logs in /npm-logs` | `NPM_LOG_DIR` should be NPM's `logs` folder, the one with `proxy-host-*_access.log` files |
+| CF light amber | The tooltip shows Cloudflare's error. Usually the token lacks **Zone › Analytics › Read** for that zone, or a zone ID is wrong |
+| Warning that banned IPs belong to Cloudflare | Your apps or NPM log Cloudflare's address instead of the visitor's. Set up real-IP, see [Nginx Proxy Manager's access logs](#nginx-proxy-managers-access-logs) |
+| Header shows POLLING instead of LIVE | A proxy between you and the dashboard buffers the event stream. Turn off response buffering for `/api/stream`. The page still refreshes every `REFRESH_SECONDS` |
+| "Too many failed attempts" at login | Wait 15 minutes, or restart the container with `docker compose restart` |
+| `port is already allocated` | Something else uses 8070. Set `DASHBOARD_PORT` to a free port |
+
+## Uninstalling
+
+```bash
+cd ~/fail2ban-dashboard
+docker compose down
+docker image rm ghcr.io/dean1850/fail2ban-dashboard
+```
+
+Then delete the folder, and remove the `/var/run/fail2ban` and `/remotelogs/dashboard` volumes and the `fail2ban-dashboard` jail from fail2ban if you added them.
