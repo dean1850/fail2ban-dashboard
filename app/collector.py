@@ -7,6 +7,7 @@ import threading
 import time
 from typing import Callable
 
+from .cf_block import AccessRulesAPI, EdgeBlocker
 from .cloudflare import Cloudflare
 from .config import Settings
 from .db import Database
@@ -35,11 +36,19 @@ class Collector:
                            ignore_networks=settings.ignore_ips)
         self.cloudflare = Cloudflare(db, settings.cf_api_token, settings.cf_zone_ids, settings.cf_poll_seconds,
                                      settings.cf_backfill_hours)
+        self.edge = EdgeBlocker(
+            db, AccessRulesAPI(settings.cf_api_token) if settings.cf_block_enabled else None,
+            settings.cf_block_scopes, settings.cf_block if settings.cf_block_enabled else "off",
+            settings.cf_block_mode, settings.cf_block_jails, active_fn=self.active_by_ip,
+            is_public=lambda ip: self.is_public(ip), ignore_networks=settings.ignore_ips,
+            sync_minutes=settings.cf_block_sync_minutes, notify=self.notify)
         self.snapshot: dict | None = None
         self._active: list[dict] = []
         self._active_by_ip: dict[str, list[dict]] = {}
         self._active_lock = threading.Lock()
         self._listeners: list[Callable[[dict], None]] = []
+        self._publish_lock = threading.Lock()
+        self._active_keys: frozenset = frozenset()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -50,6 +59,7 @@ class Collector:
         self.is_public = is_public  # replaced in demo mode
         self.on_cycle: Callable[[], None] | None = None  # demo hook
         self.ready = threading.Event()
+        self.edge.ready_fn = self.ready.is_set
 
     # ── lifecycle ────────────────────────────────────────────
     def start(self) -> None:
@@ -57,10 +67,12 @@ class Collector:
         self._thread.start()
         threading.Thread(target=self._geo_bootstrap, name="geoip", daemon=True).start()
         self.rdns.start()
+        self.edge.start()
 
     def stop(self) -> None:
         self._stop.set()
         self._wake.set()
+        self.edge.stop()
 
     def request_refresh(self) -> None:
         """Re-read fail2ban's state now (after a ban or unban from the dashboard)."""
@@ -69,6 +81,18 @@ class Collector:
 
     def subscribe(self, callback: Callable[[dict], None]) -> None:
         self._listeners.append(callback)
+
+    def notify(self, new: dict, events: list | None = None) -> None:
+        """Tell open pages something changed (bumps the sequence number caches are keyed on)."""
+        with self._publish_lock:
+            self.seq += 1
+            self.db.set_state("seq", self.seq)
+            payload = {"seq": self.seq, "new": new, "events": events or []}
+        for listener in list(self._listeners):
+            try:
+                listener(payload)
+            except Exception:
+                log.exception("Listener failed")
 
     def _geo_bootstrap(self) -> None:
         try:
@@ -156,14 +180,7 @@ class Collector:
                 log.exception("Pruning failed")
 
         if changed:
-            self.seq += 1
-            self.db.set_state("seq", self.seq)
-            payload = {"seq": self.seq, "new": new, "events": result.new_events}
-            for listener in list(self._listeners):
-                try:
-                    listener(payload)
-                except Exception:
-                    log.exception("Listener failed")
+            self.notify(new, result.new_events)
 
     # ── active bans ──────────────────────────────────────────
     def _refresh_active(self) -> None:
@@ -184,6 +201,10 @@ class Collector:
         with self._active_lock:
             self._active = bans
             self._active_by_ip = by_ip
+        keys = frozenset(by_ip)
+        if keys != self._active_keys:
+            self._active_keys = keys
+            self.edge.wake()
 
     def active_from_log(self) -> list[dict]:
         """Bans in force according to the log: the last line about (jail, IP) is a ban."""
@@ -251,6 +272,7 @@ class Collector:
             "npm": {"enabled": self.npm.enabled, **self.npm.status},
             "cloudflare": {"enabled": self.cloudflare.enabled, **self.cloudflare.status},
             "rdns": {"enabled": self.rdns.enabled, **self.rdns.status},
+            "edge": {"enabled": self.edge.enabled, **self.edge.status},
         }
         if not out["socket"]["enabled"]:
             out["socket"]["detail"] = f"Not connected (no socket at {s.socket_file})"

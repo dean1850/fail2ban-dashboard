@@ -16,6 +16,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .cf_block import EdgeBlocker, MemoryAccessRules
 from .collector import Collector
 from .config import Settings
 from .db import Database
@@ -341,4 +342,14 @@ def make_demo_collector(settings: Settings, db: Database) -> Collector:
     collector.cloudflare.poll = lambda: (0, set())
     collector.cloudflare.status = {"ok": True, "detail": "Demo events"}
     collector.rdns.status = {"ok": True, "detail": "Demo names"}
+    # Blocking at Cloudflare against an in-memory stand-in (web jails only, like a typical setup).
+    # The stand-in starts empty, so forget blocks from an earlier run.
+    with db.write() as w:
+        w.execute("DELETE FROM cf_blocks")
+        w.execute("DELETE FROM cf_manual")
+    edge = EdgeBlocker(db, MemoryAccessRules(), [("zones", "demo-zone-1"), ("zones", "demo-zone-2")], "auto",
+                       settings.cf_block_mode, [j for j in JAILS if j != "sshd"], active_fn=collector.active_by_ip,
+                       is_public=collector.is_public, notify=collector.notify)
+    edge.ready_fn = collector.ready.is_set
+    collector.edge = edge
     return collector

@@ -32,7 +32,7 @@ Without a password there's no login screen, and the dashboard is read-only: it s
 
 From left to right:
 
-- **Source lights.** One per data source: **LOG** (fail2ban's log), **SOCKET** (fail2ban's control socket), **GEO** (location databases), **NPM** (Nginx Proxy Manager logs), **CF** (Cloudflare) and **DNS** (reverse DNS). Green works, amber has a problem, grey is turned off. Hover over or tap a light for the details, such as the number of jails or the error.
+- **Source lights.** One per data source: **LOG** (fail2ban's log), **SOCKET** (fail2ban's control socket), **GEO** (location databases), **NPM** (Nginx Proxy Manager logs), **CF** (Cloudflare events), **EDGE** (blocking banned IPs at Cloudflare) and **DNS** (reverse DNS). Green works, amber has a problem, grey is turned off. Hover over or tap a light for the details, such as the number of jails or the error.
 - **LIVE**, **POLLING** or **OFFLINE**: how the page gets updates, see [Live updates](#live-updates).
 - **Clock**, in your browser's time.
 - **Time range**: 1 hour, 24 hours, 7, 30 or 90 days, a year, or everything. It applies to every tab, and the browser remembers your choice.
@@ -48,6 +48,7 @@ Below the header, the figures for the chosen range:
 | **Unique IPs** | Different addresses that did anything in the range |
 | **Countries** | Countries those addresses come from |
 | **Cloudflare events** | Blocks and challenges at Cloudflare's edge, when Cloudflare is connected |
+| **Edge blocks** | IPs blocked at Cloudflare right now, when [blocking at Cloudflare](DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) is on |
 
 The arrow and percentage compare with the period of the same length just before (the previous 24 hours, for example). The small line is the trend across the range.
 
@@ -85,7 +86,7 @@ Click an IP anywhere (a dot, the live feed, a table row) and its card slides in 
 
 ![The IP card: flag, address, ban countdown, location, network, stats and the jails it hit](images/card.webp)
 
-At the top: the country's flag, the address with a **copy** button, and its status. **BANNED** comes with a countdown to the ban's end, **PERMANENT BAN** has none, and **NOT BANNED** means no current ban. A **☁ CLOUDFLARE IP** badge warns that the address is Cloudflare's, not a real visitor's.
+At the top: the country's flag, the address with a **copy** button, and its status. **BANNED** comes with a countdown to the ban's end, **PERMANENT BAN** has none, and **NOT BANNED** means no current ban. **⊘ BLOCKED AT CLOUDFLARE** means Cloudflare turns the address away before its requests reach you. A **☁ CLOUDFLARE IP** badge warns that the address is Cloudflare's, not a real visitor's.
 
 Then, from top to bottom:
 
@@ -93,8 +94,9 @@ Then, from top to bottom:
 - **Stats:** bans, failures, escalations (bans fail2ban lengthened for repeat offenders), unbans, Cloudflare events and HTTP requests over all the history the dashboard keeps, with when it was first and last seen.
 - **Jails:** each jail the IP hit, with its service and attack type, its counts and when it last fired. Jails holding a ban right now show the countdown and an **UNBAN** button. **UNBAN EVERYWHERE** lifts every ban at once.
 - **Ban this IP:** pick a jail and ban it by hand.
+- **Cloudflare block** (with [blocking at Cloudflare](DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) on): whether Cloudflare blocks the address, in how many zones and since when, and why: it follows a fail2ban ban, it was blocked by hand, or it is never blocked (a private, `IGNORE_IPS` or Cloudflare address). Without it, a banned IP's card points out that the ban is in your server's firewall only.
 - **Activity:** bans and failures over time.
-- **Timeline:** every event for this IP, newest first: bans, unbans, escalations, failed attempts, HTTP requests and Cloudflare events.
+- **Timeline:** every event for this IP, newest first: bans, unbans, escalations, failed attempts, HTTP requests, Cloudflare events, and blocks added and lifted at Cloudflare.
 - **Nginx Proxy Manager** (with NPM's logs connected): the requests it sent, with host, method, path and status code, plus its top paths, hosts, user agents and status codes.
 - **Cloudflare edge** (with Cloudflare connected): what Cloudflare did with its requests and which rule fired.
 - **Lookup:** open the address on AbuseIPDB, Shodan, VirusTotal or ipinfo in a new tab.
@@ -117,13 +119,22 @@ The change goes straight to fail2ban, so it also shows in fail2ban's own log, an
 
 Unbanning doesn't stop fail2ban banning the IP again if it keeps failing. To never ban an address, add it to `ignoreip` in fail2ban's `jail.local`.
 
+### Blocking at Cloudflare
+
+With [blocking at Cloudflare](DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) on and a login set, the card's **Cloudflare block** section has buttons too:
+
+- **BLOCK AT CLOUDFLARE** adds an IP Access Rule for the address in each zone (or on the account). A block made by hand stays until you remove it, even after fail2ban's ban ends. On an IP that is already blocked because of a ban, the button reads **KEEP BLOCKED AFTER THE BAN**.
+- **REMOVE CLOUDFLARE BLOCK** removes a block made by hand. If fail2ban still bans the address and `CF_BLOCK=auto`, Cloudflare keeps blocking it until the ban ends; unban it to lift both.
+
+With `CF_BLOCK=auto`, unbanning an IP also lifts its Cloudflare block within seconds, and a ban that simply runs out is lifted about a minute and a half after it ends.
+
 ## Threats
 
 The **THREATS** tab lists everything in the time range, filtered any way you like.
 
 ![Threat list showing IPs banned right now for brute force, with filters above](images/threats.webp)
 
-**IPs** shows one row per address: whether it's banned now (red dot), where it is, its network, the services and attack types involved, its bans, failures and edge events, when it was last seen and when its ban ends.
+**IPs** shows one row per address: whether it's banned now (red dot), where it is, its network, the services and attack types involved, its bans, failures and edge events, when it was last seen and when its ban ends. A **CF** tag next to the address marks one of Cloudflare's own addresses, and **⊘ EDGE** one that Cloudflare is blocking right now.
 
 **EVENTS** shows one row per thing that happened: bans, unbans, escalations, restored bans and failed attempts, with the ban's length and end where there is one.
 

@@ -23,6 +23,7 @@ ACTION_KEYS = {"ban": "Ban", "unban": "Unban", "increase": "Increase Ban", "rest
 TIMELINE_TYPES = {"Ban": "ban", "Unban": "unban", "Increase Ban": "increase", "Restore Ban": "restore",
                   "Repeal Ban": "repeal"}
 MAP_POINT_LIMIT = 3000
+CF_SHARE_WARN = 0.2  # share of public NPM clients that are Cloudflare proxies before warning
 
 
 def normalize_range(value: str | None) -> str:
@@ -195,6 +196,7 @@ class Queries:
                 if it["first_seen"] is None and b.get("since"):
                     seen(it, b["since"], b["since"])
 
+        edge = self.rt.edge.blocked_ips() if self.rt.edge.enabled else set()
         geo = self.geo_rows(agg.keys())
         out = []
         for ip, it in agg.items():
@@ -224,7 +226,7 @@ class Queries:
                 rdns=g.get("rdns"), kind=kind, active=bool(bans),
                 ban_end=None if permanent or not ends else max(ends), permanent=permanent,
                 jails=sorted(it["jails"]), services=sorted(services), attack_types=sorted(attacks),
-                is_cloudflare=is_cloudflare(ip),
+                is_cloudflare=is_cloudflare(ip), edge_blocked=ip in edge,
             )
             del it["ban_events"]
             it["_search"] = " ".join(str(x).lower() for x in (
@@ -296,6 +298,7 @@ class Queries:
 
         kpis = {
             "active_bans": len(active_ips),
+            "edge_blocked": self.rt.edge.blocked_count() if self.rt.edge.enabled else None,
             "bans": cur["bans"], "bans_prev": prev["bans"] if prev else None,
             "failures": cur["failures"], "failures_prev": prev["failures"] if prev else None,
             "unique_ips": cur["unique_ips"], "unique_ips_prev": prev["unique_ips"] if prev else None,
@@ -332,6 +335,15 @@ class Queries:
 
     def warnings(self) -> list[str]:
         out = []
+        s = self.settings
+        if s.cf_block in ("manual", "auto") and not s.cf_block_enabled:
+            out.append(f"CF_BLOCK={s.cf_block} is set, but blocking at Cloudflare needs CF_API_TOKEN and either "
+                       "CF_ZONE_IDS or CF_ACCOUNT_ID. Nothing is being blocked at Cloudflare.")
+        if self.rt.edge.enabled and self.rt.edge.auth_error:
+            perm = ("Account › Account Firewall Access Rules › Edit" if s.cf_account_id
+                    else "Zone › Firewall Services › Edit")
+            out.append(f"Cloudflare refused to manage IP Access Rules ({self.rt.edge.auth_error[:120]}). "
+                       f"Give the API token the permission {perm}; banned IPs are not being blocked at Cloudflare.")
         cf_banned = [ip for ip in self.rt.active_by_ip() if is_cloudflare(ip)]
         if cf_banned:
             out.append(
@@ -339,10 +351,11 @@ class Queries:
                 "logging Cloudflare's address instead of the visitor's, so the ban blocks Cloudflare, not the attacker. "
                 "Configure the real visitor IP (CF-Connecting-IP) in NPM and the app.")
         share = getattr(self.rt.npm, "cloudflare_share", 0) if self.rt.npm else 0
-        if share > 0.3:
+        if share > CF_SHARE_WARN:
             out.append(
-                f"{share:.0%} of recent NPM requests show a Cloudflare address as the client. Set NPM to trust "
-                "Cloudflare's ranges and read CF-Connecting-IP, or fail2ban will ban Cloudflare.")
+                f"{share:.0%} of recent NPM requests from the internet show a Cloudflare address as the client, not "
+                "the visitor's. Add real_ip_header CF-Connecting-IP; to NPM (see the deployment guide), or fail2ban "
+                "bans Cloudflare instead of the attacker.")
         if self.rt.geoip.enabled and not self.rt.geoip.status.get("ok"):
             out.append("No GeoIP database is loaded yet, so new IPs can't be placed on the map. "
                        "It downloads automatically; check the container's internet access if this stays.")
@@ -512,7 +525,7 @@ class Queries:
         return out
 
     # ── /api/ip/{ip} ─────────────────────────────────────────
-    def ip_detail(self, ip: str, can_control: bool) -> dict | None:
+    def ip_detail(self, ip: str, can_control: bool, can_edge: bool = False) -> dict | None:
         row = self.db.one("SELECT * FROM ips WHERE ip = ?", (ip,))
         g = dict(row) if row else {}
         counts = self.db.one(
@@ -525,10 +538,12 @@ class Queries:
                  (SELECT COUNT(*) FROM cf_events WHERE ip = :ip) AS cf_events,
                  (SELECT COUNT(*) FROM http_requests WHERE ip = :ip) AS http_requests,
                  (SELECT MIN(ts) FROM http_requests WHERE ip = :ip) AS http_first,
-                 (SELECT MAX(ts) FROM http_requests WHERE ip = :ip) AS http_last""", {"ip": ip})
+                 (SELECT MAX(ts) FROM http_requests WHERE ip = :ip) AS http_last,
+                 (SELECT COUNT(*) FROM cf_blocks WHERE ip = :ip) + (SELECT COUNT(*) FROM cf_manual WHERE ip = :ip)
+                   AS edge_rows""", {"ip": ip})
         active = self.rt.active_by_ip().get(ip, [])
         if not row and not active and not (counts["all_events"] or counts["failures"] or counts["cf_events"]
-                                          or counts["http_requests"]):
+                                          or counts["http_requests"] or counts["edge_rows"]):
             return None
         if not g.get("geo_db") and self.rt.geoip:
             looked = self.rt.geoip.lookup(ip)
@@ -613,6 +628,12 @@ class Queries:
                 "actions": [dict(r) for r in self.db.query(
                     "SELECT action, COUNT(*) AS count FROM cf_events WHERE ip = ? GROUP BY action ORDER BY count DESC", (ip,))],
             }
+        edge = {"enabled": False, "cloudflare_events": bool(self.rt.cloudflare and self.rt.cloudflare.enabled)}
+        if self.rt.edge.enabled or counts["edge_rows"]:
+            timeline.extend(self.rt.edge.timeline(ip))
+        if self.rt.edge.enabled:
+            edge.update(self.rt.edge.detail(ip))
+            edge["can_control"] = can_edge
         timeline.sort(key=lambda t: t["ts"], reverse=True)
 
         first_seen = min((x for x in (g.get("first_seen"), counts["http_first"]) if x), default=None)
@@ -648,6 +669,7 @@ class Queries:
             "timeline": timeline[:200],
             "http": http,
             "cloudflare": cloudflare,
+            "edge": edge,
             "links": {
                 "abuseipdb": f"https://www.abuseipdb.com/check/{ip}",
                 "shodan": f"https://www.shodan.io/host/{ip}",

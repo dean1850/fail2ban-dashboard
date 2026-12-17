@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .auth import COOKIE, Auth
+from .cf_block import CloudflareAPIError
 from .classify import Classifier
 from .collector import Collector
 from .config import VERSION, load_settings
@@ -104,6 +105,9 @@ def create_app(settings=None, collector: Collector | None = None, start_collecto
     def can_control(request: Request) -> bool:
         return auth.enabled and current_user(request) is not None and collector.snapshot is not None
 
+    def can_edge(request: Request) -> bool:
+        return auth.enabled and current_user(request) is not None and collector.edge.enabled
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
         path = request.url.path
@@ -185,7 +189,7 @@ def create_app(settings=None, collector: Collector | None = None, start_collecto
 
     @app.get("/api/ip/{ip}")
     def ip_detail(ip: str, request: Request):
-        detail = queries.ip_detail(_clean_ip(ip), can_control(request))
+        detail = queries.ip_detail(_clean_ip(ip), can_control(request), can_edge(request))
         if detail is None:
             raise HTTPException(404, "No record of this IP")
         return detail
@@ -225,6 +229,7 @@ def create_app(settings=None, collector: Collector | None = None, start_collecto
             count = collector.socket.unban(ip, jail)
         except F2BError as exc:
             raise HTTPException(502, f"fail2ban refused: {exc}") from None
+        collector.edge.expedite(ip)
         collector.request_refresh()
         log.info("Unbanned %s from %s (%s)", ip, jail or "all jails", current_user(request))
         where = jail or "every jail"
@@ -246,6 +251,50 @@ def create_app(settings=None, collector: Collector | None = None, start_collecto
         log.info("Banned %s in %s (%s)", ip, jail, current_user(request))
         return {"ok": True, "count": count,
                 "message": f"Banned {ip} in {jail}" if count else f"{ip} was already banned in {jail}"}
+
+    # ── Cloudflare edge blocks ───────────────────────────────
+    def _require_edge(request: Request) -> None:
+        if not auth.enabled:
+            raise HTTPException(403, "Blocking at Cloudflare needs a login: set DASHBOARD_PASSWORD in .env")
+        if current_user(request) is None:
+            raise HTTPException(403, "Not logged in")
+        if not collector.edge.enabled:
+            raise HTTPException(503, "Blocking at Cloudflare is off: set CF_BLOCK=auto (or manual) in .env")
+
+    @app.post("/api/ip/{ip}/cf-block")
+    def cf_block(ip: str, request: Request):
+        _require_edge(request)
+        ip = _clean_ip(ip)
+        try:
+            result = collector.edge.block(ip, current_user(request))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except CloudflareAPIError as exc:
+            raise HTTPException(502, f"Cloudflare refused: {exc}") from None
+        log.info("Blocked %s at Cloudflare by hand (%s)", ip, current_user(request))
+        if result["error"] and not result["blocked"]:
+            raise HTTPException(502, f"Cloudflare refused: {result['error']}")
+        where = "the account" if collector.edge.scopes[0][0] == "accounts" else \
+            f"{result['blocked']} of {result['scopes']} zone{'s' if result['scopes'] != 1 else ''}"
+        return {"ok": True, **result, "message": f"Blocked {ip} at Cloudflare in {where}"}
+
+    @app.post("/api/ip/{ip}/cf-unblock")
+    def cf_unblock(ip: str, request: Request):
+        _require_edge(request)
+        ip = _clean_ip(ip)
+        try:
+            result = collector.edge.unblock(ip)
+        except CloudflareAPIError as exc:
+            raise HTTPException(502, f"Cloudflare refused: {exc}") from None
+        log.info("Removed the manual Cloudflare block on %s (%s)", ip, current_user(request))
+        if result["kept"]:
+            message = (f"{ip} is still banned by fail2ban in {result['jail']}, so Cloudflare keeps blocking it "
+                       "until that ban ends. Unban it to lift both.")
+        elif result.get("error"):
+            raise HTTPException(502, f"Cloudflare refused: {result['error']}")
+        else:
+            message = f"Removed the Cloudflare block on {ip}" if result["removed"] else f"{ip} wasn't blocked at Cloudflare"
+        return {"ok": True, **result, "message": message}
 
     # ── live stream ──────────────────────────────────────────
     @app.get("/api/stream")

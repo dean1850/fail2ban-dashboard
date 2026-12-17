@@ -162,7 +162,7 @@ function drawTable(appended) {
   const start = appended ? (t.tBodies[0]?.children.length || 0) : 0;
   const mkRow = ips ? (r, i) => h('tr', { class: 'row-anim', style: { '--i': Math.min(i - start, 16) }, tabindex: 0, onclick: () => openIp(r.ip), onkeydown: (e) => e.key === 'Enter' && openIp(r.ip) },
     h('td', null, h('span', { class: 'dot ' + (r.active ? 'on' : r.kind === 'ban' ? 'was' : ''), title: r.active ? 'Banned now' : r.kind })),
-    h('td', null, where(r)), h('td', null, h('span', { class: 'mono ip' }, r.ip), r.is_cloudflare ? h('span', { class: 'pill edge', title: 'Cloudflare IP' }, 'CF') : null), h('td', { class: 'wrap' }, r.city || '–'), h('td', { class: 'wrap org' }, r.as_org || '–'),
+    h('td', null, where(r)), h('td', null, h('span', { class: 'mono ip' }, r.ip), r.is_cloudflare ? h('span', { class: 'pill edge', title: 'Cloudflare IP' }, 'CF') : null, r.edge_blocked ? h('span', { class: 'pill edge-on', title: "Blocked at Cloudflare's edge" }, '⊘ EDGE') : null), h('td', { class: 'wrap' }, r.city || '–'), h('td', { class: 'wrap org' }, r.as_org || '–'),
     h('td', null, pills(r.services), pills(r.attack_types, 'cy')), h('td', { class: 'num mono', style: r.bans ? { color: C.ban } : null }, fmtNum(r.bans)), h('td', { class: 'num mono', style: { color: C.fail } }, fmtNum(r.failures)),
     cf ? h('td', { class: 'num mono', style: { color: C.edge } }, fmtNum(r.cf_events)) : null,
     h('td', { class: 'nw' }, agoEl(r.last_seen)), h('td', { class: 'nw' }, r.active ? (r.permanent ? h('span', { class: 'badge ban' }, 'PERMANENT') : cdEl(r.ban_end)) : '–'))

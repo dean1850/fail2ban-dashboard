@@ -11,6 +11,7 @@ This guide takes you from nothing to a running dashboard, then through the optio
   - [fail2ban's socket: live bans and the unban button](#fail2bans-socket-live-bans-and-the-unban-button)
   - [Nginx Proxy Manager's access logs](#nginx-proxy-managers-access-logs)
   - [Cloudflare firewall events](#cloudflare-firewall-events)
+  - [Blocking banned IPs at Cloudflare](#blocking-banned-ips-at-cloudflare)
   - [Map, location and names](#map-location-and-names)
 - [Login and safety](#login-and-safety)
 - [Putting it behind Nginx Proxy Manager](#putting-it-behind-nginx-proxy-manager)
@@ -111,6 +112,7 @@ Open `http://<server-ip>:8070`. The lights in the header show which sources work
 | **GEO** | Location databases loaded | Still downloading, or no internet access |
 | **NPM** | Nginx Proxy Manager logs found | Off until you set `NPM_LOG_DIR` |
 | **CF** | Cloudflare answered | Off until you set a token and zones |
+| **EDGE** | Banned IPs are being blocked at Cloudflare | Off until you set `CF_BLOCK`, see [blocking at Cloudflare](#blocking-banned-ips-at-cloudflare) |
 | **DNS** | Reverse DNS lookups running | Turned off with `RDNS_ENABLED=false` |
 
 `docker compose ps` should list the container as `healthy` within a minute: the image checks `http://127.0.0.1:8070/api/health` every 30 seconds.
@@ -150,7 +152,19 @@ Set `NPM_LOG_DIR` to NPM's log folder: `<NPM data folder>/logs`, the one that ho
 
 The dashboard then shows the URLs, user agents and status codes behind each attack. Requests from IPs fail2ban never flags are dropped after 48 hours.
 
-If your domains go through Cloudflare's proxy, NPM logs Cloudflare's addresses instead of the visitor's unless real-IP is set up. Then fail2ban bans Cloudflare, and the dashboard shows a warning. A common fix is to add `real_ip_header CF-Connecting-IP;` to each proxy host's **Advanced** tab (NPM already trusts Cloudflare's address ranges).
+#### Behind Cloudflare: log the visitor's address, not Cloudflare's
+
+If your domains go through Cloudflare's proxy (the orange cloud), check this before relying on any ban. NPM trusts Cloudflare's address ranges, but it reads the visitor's address from the `X-Real-IP` header, and Cloudflare doesn't send that header. So out of the box, NPM logs requests that came through Cloudflare with a Cloudflare address, and fail2ban bans Cloudflare. Worse, anyone can add their own `X-Real-IP` header to a request sent through Cloudflare, and NPM believes it, so a scanner could get any address banned.
+
+Cloudflare sets its own header, `CF-Connecting-IP`, and visitors can't fake it through Cloudflare. To use it for every proxy host, create the file `<NPM data folder>/nginx/custom/server_proxy.conf` (for example `/home/you/nginxproxy/data/nginx/custom/server_proxy.conf`) with this one line:
+
+```nginx
+real_ip_header CF-Connecting-IP;
+```
+
+Then restart NPM (`docker restart <NPM container>`). NPM includes that file in every proxy host. If you added the same line to a proxy host's **Advanced** tab before, remove it there first: nginx refuses to start with it twice. Requests that don't come from Cloudflare keep their own address, because NPM only takes the header from Cloudflare's ranges and your LAN.
+
+To check it worked, hover over the **NPM** light. After 50 or so requests from the internet it reads **visitor IPs look right**, or says what share of clients are Cloudflare addresses. Above 20% the dashboard also shows a warning.
 
 ### Cloudflare firewall events
 
@@ -161,6 +175,46 @@ Blocks and challenges at Cloudflare's edge show up as violet dots. The Free plan
 3. Put the token in `CF_API_TOKEN` and the zone IDs (on each domain's Overview page) in `CF_ZONE_IDS`, comma-separated.
 
 The dashboard fetches up to the last 24 hours on first start (as far back as your plan keeps), then polls every 2 minutes. If the CF light stays amber, its tooltip shows Cloudflare's error message.
+
+### Blocking banned IPs at Cloudflare
+
+Behind Cloudflare's proxy, a fail2ban ban doesn't stop the banned visitor. fail2ban bans in your server's firewall, but requests through Cloudflare reach your server from Cloudflare's addresses, never the visitor's, so the firewall rule never matches. The requests still arrive, and NPM still answers them.
+
+With `CF_BLOCK=auto`, the dashboard copies each ban to Cloudflare as an [IP Access Rule](https://developers.cloudflare.com/waf/tools/ip-access-rules/), so Cloudflare turns the visitor away before anything reaches your server, and it removes the rule when fail2ban lifts the ban. fail2ban's own ban stays as well, for anyone who connects to your server directly. The Free plan works.
+
+1. First make sure NPM logs real visitor addresses (see [above](#behind-cloudflare-log-the-visitors-address-not-cloudflares)). Otherwise you'd be blocking whatever address NPM was told.
+2. In Cloudflare, edit the API token you made for the firewall events (**My Profile › API Tokens**) and add the permission **Zone › Firewall Services › Edit** for the same zones.
+3. Put your own public address, and any uptime monitors, in `IGNORE_IPS`. The dashboard never blocks those at Cloudflare.
+4. Add to `.env`:
+
+   ```ini
+   CF_BLOCK=auto
+   ```
+
+   and run `docker compose up -d`.
+
+The **EDGE** light turns green once Cloudflare accepts the token, a banned IP's card shows **⊘ BLOCKED AT CLOUDFLARE**, and the figures gain **Edge blocks**.
+
+| Setting | What it does |
+| --- | --- |
+| `CF_BLOCK` | `off` (the default), `auto` (copy every fail2ban ban, and allow blocking by hand), or `manual` (only the IPs you block from the IP card) |
+| `CF_BLOCK_MODE` | What Cloudflare does with a blocked IP: `block` (the default), or `managed_challenge` for a challenge that people can pass and scripts usually can't |
+| `CF_BLOCK_JAILS` | Only copy bans from these jails, comma-separated, for example `npm-401,npm-jellyfin`. Empty copies every jail |
+| `CF_ACCOUNT_ID` | Put the rules on your Cloudflare account, where one rule covers every domain, instead of on each zone in `CF_ZONE_IDS`. The token then needs **Account › Account Firewall Access Rules › Edit**. The account ID is on any domain's Overview page |
+
+How it behaves:
+
+- **Never blocked:** Cloudflare's own proxy addresses, private addresses and anything in `IGNORE_IPS`.
+- **Only its own rules:** each rule's note reads `fail2ban-dashboard: <jail>` (or `fail2ban-dashboard: manual`). The dashboard only ever changes or removes rules with that note, so rules you made yourself, or that fail2ban's `cloudflare-token` action made, are left alone.
+- **When a ban ends,** the block is lifted about a minute and a half later. Restarting fail2ban lifts and restores every ban, and the delay stops that from removing and re-adding every rule. Unbanning from the dashboard lifts it straight away.
+- **Every 10 minutes** the dashboard compares its list with Cloudflare's. It puts back its rules that someone deleted while the ban still holds, and removes its rules left over from while the dashboard was down.
+- **By hand:** **BLOCK AT CLOUDFLARE** on the IP card blocks an address until you press **REMOVE CLOUDFLARE BLOCK**, whatever fail2ban does. Like ban and unban, it needs a login.
+- **Changing `CF_BLOCK_MODE`** replaces the dashboard's existing rules with ones in the new mode.
+- **Turning it off:** `CF_BLOCK=off` stops all changes and leaves the rules in Cloudflare. To clear the automatic ones, set `CF_BLOCK=manual` for a few minutes first, or delete the rules whose note starts with `fail2ban-dashboard` from IP Access Rules in Cloudflare's dashboard.
+
+Some addresses are shared. Cloudflare's WARP VPN and iCloud Private Relay send many people's traffic out of the same Cloudflare-owned addresses (network AS13335, for example 104.28.x.x). Those aren't Cloudflare's proxy: Cloudflare itself sees them as the visitor, so blocking one does block the attacker, along with anyone else using that address at the time. If that worries you, set `CF_BLOCK_MODE=managed_challenge`. App clients, such as Jellyfin's or Home Assistant's, can't answer a challenge, though.
+
+Attackers who find your server's own address can skip Cloudflare altogether. fail2ban's firewall ban still catches those. To shut that door, accept web traffic (ports 80 and 443) only from [Cloudflare's ranges](https://www.cloudflare.com/ips/) and your LAN, or use a Cloudflare Tunnel so no port needs to be open. Keep a way in that doesn't go through Cloudflare, such as your LAN or a VPN, before you change firewall rules.
 
 ### Map, location and names
 
@@ -197,7 +251,7 @@ The dashboard fetches up to the last 24 hours on first start (as far back as you
 
 - Without a password, keep the dashboard on your LAN or a VPN: it lists IP addresses and your services.
 
-**Behind Cloudflare's proxy, a firewall ban on your server doesn't stop a banned visitor:** their requests reach you from Cloudflare's addresses. fail2ban's `cloudflare-token` action also blocks them at Cloudflare's edge.
+**Behind Cloudflare's proxy, a firewall ban on your server doesn't stop a banned visitor:** their requests reach you from Cloudflare's addresses. Turn on [blocking at Cloudflare](#blocking-banned-ips-at-cloudflare) so each ban stops them at Cloudflare's edge as well.
 
 ## Putting it behind Nginx Proxy Manager
 
@@ -397,7 +451,9 @@ docker compose exec fail2ban-dashboard ls -l /logs /var/run/fail2ban /npm-logs
 | Warning: no GeoIP database is loaded | The container can't reach `download.db-ip.com`. Allow outbound HTTPS, or use your own `.mmdb` files |
 | NPM light amber: `No access logs in /npm-logs` | `NPM_LOG_DIR` should be NPM's `logs` folder, the one with `proxy-host-*_access.log` files |
 | CF light amber | The tooltip shows Cloudflare's error. Usually the token lacks **Zone › Analytics › Read** for that zone, or a zone ID is wrong |
-| Warning that banned IPs belong to Cloudflare | Your apps or NPM log Cloudflare's address instead of the visitor's. Set up real-IP, see [Nginx Proxy Manager's access logs](#nginx-proxy-managers-access-logs) |
+| Warning that banned IPs belong to Cloudflare, or that NPM requests show Cloudflare addresses | Your apps or NPM log Cloudflare's address instead of the visitor's. Set up real-IP, see [Behind Cloudflare](#behind-cloudflare-log-the-visitors-address-not-cloudflares) |
+| EDGE light amber, or a warning that Cloudflare refused to manage IP Access Rules | The tooltip shows Cloudflare's error. Usually the token lacks **Zone › Firewall Services › Edit** (with `CF_ACCOUNT_ID`: **Account › Account Firewall Access Rules › Edit**). After fixing the token, restart the container or block an IP by hand to try again at once |
+| A banned IP isn't blocked at Cloudflare | Open its card: the **Cloudflare block** section says why, for example a private or `IGNORE_IPS` address, a jail not in `CF_BLOCK_JAILS`, or Cloudflare's refusal |
 | Header shows POLLING instead of LIVE | A proxy between you and the dashboard buffers the event stream. Turn off response buffering for `/api/stream`. The page still refreshes every `REFRESH_SECONDS` |
 | "Too many failed attempts" at login | Wait 15 minutes, or restart the container with `docker compose restart` |
 | `port is already allocated` | Something else uses 8070. Set `DASHBOARD_PORT` to a free port |

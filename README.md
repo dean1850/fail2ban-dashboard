@@ -4,7 +4,7 @@ A live, self-hosted threat map for [fail2ban](https://github.com/fail2ban/fail2b
 
 ![World map with banned IPs as red dots, arcs to home, a live feed of bans and totals across the top](docs/images/map.webp)
 
-It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager's access logs and Cloudflare's firewall events. Everything is stored in a small SQLite database, and the page updates the moment fail2ban bans someone. One container, configured from one `.env` file.
+It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager's access logs and Cloudflare's firewall events, and it can block banned IPs at Cloudflare's edge. Everything is stored in a small SQLite database, and the page updates the moment fail2ban bans someone. One container, configured from one `.env` file.
 
 ## Features
 
@@ -14,6 +14,7 @@ It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager
 - **Analytics:** bans and attempts over time, new versus returning attackers, a day-and-hour heatmap, top countries, networks, services, jails, attack types, repeat offenders, probed URLs, user agents and Cloudflare actions, for any range from an hour to all time.
 - **Live:** new bans arrive over Server-Sent Events within seconds, with toasts; it falls back to polling if a proxy blocks the stream.
 - **Ban and unban** from the dashboard (with a login and the socket shared), in one jail or everywhere.
+- **Block at Cloudflare:** behind Cloudflare's proxy a firewall ban never matches the visitor, so the dashboard can copy each ban to Cloudflare as an IP Access Rule and lift it when the ban ends, or block an IP by hand from its card.
 - **Login** with a signed session cookie, a lockout after repeated failures, and an `auth.log` fail2ban itself can watch.
 - No external requests from your browser: fonts, map data and scripts are all served by the container.
 
@@ -61,6 +62,7 @@ Only fail2ban's log is required. Everything else is optional, and each source li
 | [fail2ban's socket](docs/DEPLOYMENT.md#fail2bans-socket-live-bans-and-the-unban-button) | Exact ban expiry, live jail counters, ban and unban | `FAIL2BAN_RUN_DIR` |
 | [Nginx Proxy Manager](docs/DEPLOYMENT.md#nginx-proxy-managers-access-logs) | The URLs, user agents and status codes behind each attack | `NPM_LOG_DIR` |
 | [Cloudflare](docs/DEPLOYMENT.md#cloudflare-firewall-events) | Blocks and challenges at Cloudflare's edge (Free plan works) | `CF_API_TOKEN`, `CF_ZONE_IDS` |
+| [Blocking at Cloudflare](docs/DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) | Banned IPs blocked at Cloudflare's edge too, where a firewall ban can't reach them | `CF_BLOCK` |
 | [Login](docs/DEPLOYMENT.md#login-and-safety) | A password, and the ban and unban buttons | `DASHBOARD_PASSWORD` |
 | [Home location](docs/DEPLOYMENT.md#map-location-and-names) | Arcs from each attacker to you | `HOME_LAT`, `HOME_LON` |
 
@@ -89,8 +91,12 @@ All settings go in `.env`; [.env.example](.env.example) lists them with explanat
 | `RDNS_ENABLED` | `true` | Look up reverse DNS names |
 | `CF_API_TOKEN` / `CF_ZONE_IDS` | – | Cloudflare firewall events |
 | `CF_POLL_SECONDS` / `CF_BACKFILL_HOURS` | `120` / `24` | How often to poll Cloudflare, and how far back to start |
+| `CF_BLOCK` | `off` | `auto`: block banned IPs at Cloudflare too; `manual`: only IPs blocked from the IP card |
+| `CF_BLOCK_MODE` | `block` | What Cloudflare does with them: `block` or `managed_challenge` |
+| `CF_BLOCK_JAILS` | – | Only copy bans from these jails (comma-separated) |
+| `CF_ACCOUNT_ID` | – | One rule per IP on the account instead of one per zone |
 | `JAIL_LABELS` | – | `jail=Service:Attack type`, comma-separated |
-| `IGNORE_IPS` | – | Addresses or networks whose NPM requests aren't recorded (your own, uptime monitors) |
+| `IGNORE_IPS` | – | Addresses or networks whose NPM requests aren't recorded and that are never blocked at Cloudflare (your own, uptime monitors) |
 | `RETENTION_DAYS` | `365` | Days of bans, attempts and Cloudflare events to keep |
 | `HTTP_RETENTION_DAYS` | `14` | Days of NPM requests to keep for flagged IPs |
 | `REFRESH_SECONDS` | `10` | Polling interval when live updates are blocked |
@@ -148,6 +154,7 @@ app/
 ├── f2b_socket.py    fail2ban control socket client
 ├── npm_logs.py      Nginx Proxy Manager access logs
 ├── cloudflare.py    Cloudflare firewall events (GraphQL)
+├── cf_block.py      blocking banned IPs at Cloudflare (IP Access Rules)
 ├── geoip.py         DB-IP download and lookups
 ├── rdns.py          reverse DNS
 ├── queries.py       what the API returns

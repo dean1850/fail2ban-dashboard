@@ -55,7 +55,8 @@ Header KPIs, data-source health and sparklines.
     "countries": 9,
     "repeat_offenders": 2,
     "escalations": 3,
-    "cf_events": 120,     "cf_events_prev": 90
+    "cf_events": 120,     "cf_events_prev": 90,
+    "edge_blocked": 3
   },
   "spark": {
     "bucket": 3600,
@@ -70,6 +71,7 @@ Header KPIs, data-source health and sparklines.
     "geoip":      {"enabled": true,  "ok": true,  "detail": "DB-IP City Lite 2026-12"},
     "npm":        {"enabled": true,  "ok": true,  "detail": "9 access logs"},
     "cloudflare": {"enabled": false, "ok": false, "detail": "Not configured"},
+    "edge":       {"enabled": true,  "ok": true,  "detail": "auto · 3 IPs blocked in 2 zones · block"},
     "rdns":       {"enabled": true,  "ok": true,  "detail": "412 cached"}
   },
   "warnings": [
@@ -81,6 +83,7 @@ Header KPIs, data-source health and sparklines.
 ```
 - `spark` arrays always have the same length; bucket `i` starts at `start + i*bucket`.
 - `home` is `null` when `HOME_LAT`/`HOME_LON` are not set.
+- `kpis.edge_blocked` (IPs blocked at Cloudflare now) is `null` when `CF_BLOCK` is off.
 - A source with `enabled: false` should render as a dim/off status light; `enabled && !ok` as a warning (amber/red).
 
 ## `GET /api/map?range=7d`
@@ -149,7 +152,8 @@ Filterable list of IPs with facet counts. Parameters (all optional):
       "bans": 3, "failures": 12, "escalations": 2, "cf_events": 0,
       "first_seen": 1796900000, "last_seen": 1797499000,
       "jails": ["sshd"], "services": ["SSH"], "attack_types": ["Brute force"],
-      "is_cloudflare": false
+      "is_cloudflare": false,
+      "edge_blocked": true
     }
   ],
   "facets": {
@@ -163,6 +167,7 @@ Filterable list of IPs with facet counts. Parameters (all optional):
 }
 ```
 Each facet is counted with every **other** filter applied (classic faceted search), so the counts show what selecting that value would give.
+`edge_blocked` is true while the IP is blocked at Cloudflare (always false with `CF_BLOCK` off).
 
 ## `GET /api/events`
 Raw event feed, newest first.
@@ -260,11 +265,19 @@ Everything known about one IP (the info card). `404` if the IP has never been se
     "virustotal": "https://www.virustotal.com/gui/ip-address/203.0.113.24",
     "ipinfo":     "https://ipinfo.io/203.0.113.24"
   },
+  "edge": {
+    "enabled": true, "policy": "auto", "mode": "block", "scope": "zone", "scopes_total": 2,
+    "blocked": true, "scopes": 2, "since": 1797499005, "rule_mode": "block",
+    "manual": false, "auto_jail": "sshd", "wanted": true, "pending": false, "removing": false,
+    "allowed_by_rule": false, "foreign": false, "ineligible": null, "error": null,
+    "can_control": true, "cloudflare_events": true
+  },
   "can_control": true,
   "jails_available": ["jellyfin", "npm-docker", "sshd"]
 }
 ```
-- `timeline`: newest first, at most 200 entries. `type` is one of `ban`, `unban`, `increase`, `restore`, `repeal`, `found`, `http`, `cf`.
+- `timeline`: newest first, at most 200 entries. `type` is one of `ban`, `unban`, `increase`, `restore`, `repeal`, `found`, `http`, `cf`, `edge-block`, `edge-unblock`.
+- `edge`: blocking at Cloudflare. With `CF_BLOCK` off it is only `{"enabled": false, "cloudflare_events": <bool>}`. `manual` means blocked by hand; `auto_jail` is the banning jail whose ban is copied; `ineligible` says why the address is never blocked (Cloudflare's own, private, `IGNORE_IPS`); `foreign` means Cloudflare already had a rule for it that the dashboard didn't make; `error` is Cloudflare's last refusal; `can_control` means the buttons may be used.
 - `rdns_status`: `ok`, `pending`, `none` (no PTR record), `disabled`.
 - `http` and `cloudflare` are `null` when that source is not configured.
 - `geo` may be `null` (private address or no GeoIP database).
@@ -321,6 +334,14 @@ Errors: `400` bad IP or jail, `403` not allowed (no login or not logged in), `50
 
 ## `POST /api/ban`
 Body `{"ip": "203.0.113.24", "jail": "sshd"}` → `200 {"ok": true, "message": "Banned 203.0.113.24 in sshd"}`. Same errors as unban.
+
+## `POST /api/ip/{ip}/cf-block`
+Blocks the IP at Cloudflare by hand until it is unblocked by hand. No body.
+`200 {"ok": true, "blocked": 2, "scopes": 2, "error": null, "message": "Blocked 203.0.113.24 at Cloudflare in 2 of 2 zones"}`.
+Errors: `400` bad IP, or an address that is never blocked; `403` no login or not logged in; `502` Cloudflare refused; `503` `CF_BLOCK` is off.
+
+## `POST /api/ip/{ip}/cf-unblock`
+Removes a block made by hand. If fail2ban still bans the IP and `CF_BLOCK=auto`, the block stays until the ban ends: `200 {"ok": true, "removed": 0, "kept": true, "jail": "sshd", "message": "…"}`. Otherwise `200 {"ok": true, "removed": 2, "kept": false, …}`. Same errors as `cf-block`.
 
 ## `GET /api/stream` (Server-Sent Events)
 - On connect: `event: hello` with `{"seq": 42}`.

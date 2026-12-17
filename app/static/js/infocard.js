@@ -10,7 +10,8 @@ export const isOpen = () => !!cur;
 export const currentIp = () => cur;
 
 const drawer = () => $('#drawer');
-const TL = { ban: ['■', 'ban'], unban: ['□', 'ok'], increase: ['▲', 'inc'], restore: ['↺', 'ban'], repeal: ['✕', 'ok'], found: ['!', 'fail'], http: ['⇄', 'http'], cf: ['☁', 'edge'] };
+const TL = { ban: ['■', 'ban'], unban: ['□', 'ok'], increase: ['▲', 'inc'], restore: ['↺', 'ban'], repeal: ['✕', 'ok'], found: ['!', 'fail'], http: ['⇄', 'http'], cf: ['☁', 'edge'], 'edge-block': ['⊘', 'edge'], 'edge-unblock': ['○', 'ok'] };
+const TL_LABEL = { 'edge-block': 'CF BLOCK', 'edge-unblock': 'CF UNBLOCK' };
 
 export async function openIp(ip, { updateHash = true } = {}) {
   if (!ip) return;
@@ -63,6 +64,7 @@ function statusLine(d) {
   else if (d.active && until) badges.push(h('span', { class: 'badge ban big' }, 'BANNED · ', cdEl(until)));
   else if (d.active) badges.push(h('span', { class: 'badge ban big' }, 'BANNED'));
   else badges.push(h('span', { class: 'badge off big' }, 'NOT BANNED'));
+  if (d.edge?.blocked) badges.push(h('span', { class: 'badge edge big', title: "Cloudflare refuses this IP's requests before they reach your server" }, '⊘ BLOCKED AT CLOUDFLARE'));
   if (d.is_cloudflare) badges.push(h('span', { class: 'badge edge big', title: 'This is a Cloudflare address, not a real visitor. Banning it blocks every visitor behind that edge node.' }, '☁ CLOUDFLARE IP'));
   return h('div', { class: 'dr-badges' }, badges);
 }
@@ -101,6 +103,8 @@ function body(d) {
     h('div', { class: 'kvs two' }, kv('First seen', s.first_seen ? [fmtTime(s.first_seen), ' ', h('small', null, '(', agoEl(s.first_seen), ')')] : '–'), kv('Last seen', s.last_seen ? [fmtTime(s.last_seen), ' ', h('small', null, '(', agoEl(s.last_seen), ')')] : '–'))));
   out.push(jailsSection(d));
   if (d.can_control && d.jails_available?.length) out.push(banControl(d));
+  if (d.edge?.enabled) out.push(edgeSection(d));
+  else if (d.active && d.edge?.cloudflare_events) out.push(h('div', { class: 'callout' }, "This ban is in your server's firewall only. Requests that come through Cloudflare's proxy arrive from Cloudflare's addresses, so they still reach your server. Set CF_BLOCK=auto to block banned IPs at Cloudflare too."));
   out.push(sect('ACTIVITY', h('div', { class: 'act-chart', ref: null }, ((host) => { setTimeout(() => miniActivity(host, d.activity)); return host; })(h('div', { class: 'act-host' }))),
     h('div', { class: 'legend inline' }, h('span', null, h('i', { style: { background: C.ban } }), 'bans'), h('span', null, h('i', { style: { background: C.fail } }), 'failures'))));
   out.push(sect('TIMELINE', timeline(d.timeline)));
@@ -131,6 +135,46 @@ function jailsSection(d) {
     ctl && anyActive ? h('button', { class: 'btn danger-o', onclick: () => doUnban(d.ip, null) }, 'UNBAN EVERYWHERE') : null);
 }
 
+const MODE_NAMES = { block: 'Block', managed_challenge: 'Managed challenge', js_challenge: 'JS challenge', challenge: 'Challenge', whitelist: 'Allow' };
+function edgeSection(d) {
+  const e = d.edge;
+  const where = e.scope === 'account' ? 'the account' : `${e.scopes} of ${plural(e.scopes_total, 'zone')}`;
+  const st = [];
+  if (e.blocked) st.push(h('span', { class: 'badge edge' }, (MODE_NAMES[e.rule_mode] || e.rule_mode || 'BLOCK').toUpperCase()), h('span', null, 'in ', where, e.since ? [' · since ', agoEl(e.since)] : null));
+  else if (e.allowed_by_rule) st.push(h('span', { class: 'badge off' }, 'ALLOWED'), h('span', { class: 'dim' }, 'An allow rule you made in Cloudflare covers this IP; it is left alone.'));
+  else if (e.pending) st.push(h('span', { class: 'badge off' }, 'PENDING'), h('span', { class: 'dim' }, 'Adding the block at Cloudflare…'));
+  else st.push(h('span', { class: 'badge off' }, 'NOT BLOCKED'));
+  let why = null;
+  if (e.ineligible) why = `Never blocked at Cloudflare: this is ${e.ineligible}.`;
+  else if (e.manual) why = 'Blocked by hand: stays until you remove it.';
+  else if (e.auto_jail && e.blocked) why = `Follows the fail2ban ban in ${e.auto_jail}: lifted when that ban ends.`;
+  else if (e.removing) why = 'The ban has ended; the block is lifted within a couple of minutes.';
+  else if (e.policy === 'auto' && d.active && !e.auto_jail) why = 'Its jails are not in CF_BLOCK_JAILS, so the ban is not copied to Cloudflare.';
+  else if (e.policy === 'manual') why = 'CF_BLOCK=manual: only IPs you block here are blocked at Cloudflare.';
+  const kids = [h('div', { class: 'edge-st' }, st)];
+  if (why) kids.push(h('div', { class: 'dim' }, why));
+  if (e.foreign) kids.push(h('div', { class: 'dim' }, 'Cloudflare already had a rule for this IP that the dashboard did not make; it is never removed from here.'));
+  if (e.error) kids.push(h('div', { class: 'callout warn' }, 'Cloudflare refused: ', e.error));
+  if (e.can_control && !e.ineligible) {
+    const act = [];
+    if (!e.manual) act.push(h('button', { class: 'btn edge-b', onclick: () => doEdge(d, true) }, e.blocked ? 'KEEP BLOCKED AFTER THE BAN' : 'BLOCK AT CLOUDFLARE'));
+    if (e.manual) act.push(h('button', { class: 'btn danger-o', onclick: () => doEdge(d, false) }, 'REMOVE CLOUDFLARE BLOCK'));
+    kids.push(h('div', { class: 'edge-act' }, act));
+  }
+  return sect('CLOUDFLARE BLOCK', ...kids);
+}
+async function doEdge(d, block) {
+  const body = block
+    ? ['Block ', h('b', { class: 'mono' }, d.ip), " at Cloudflare's edge? It stays blocked until you remove it here, even after any fail2ban ban ends."]
+    : ['Remove the manual Cloudflare block on ', h('b', { class: 'mono' }, d.ip), '?'];
+  const ok = await confirmDialog({ title: block ? 'Block at Cloudflare' : 'Remove Cloudflare block', body, confirmText: block ? 'Block' : 'Remove', danger: true });
+  if (!ok) return;
+  try {
+    const r = await post(`api/ip/${encodeURIComponent(d.ip)}/${block ? 'cf-block' : 'cf-unblock'}`, {});
+    toast(r.message || 'Done', { kind: r.kept ? 'info' : 'ok' }); after();
+  } catch (e) { toast(e.message, { kind: 'err', title: block ? 'Block failed' : 'Remove failed' }); }
+}
+
 function banControl(d) {
   const sel = h('select', { 'aria-label': 'Jail' }, d.jails_available.map((j) => h('option', { value: j }, j)));
   return sect('BAN THIS IP', h('div', { class: 'ban-ctl' }, sel, h('button', { class: 'btn danger', onclick: async () => {
@@ -152,7 +196,7 @@ function timeline(tl) {
   return h('ul', { class: 'tl' }, tl.slice(0, 80).map((e, i) => {
     const [ic, cls] = TL[e.type] || ['•', ''];
     return h('li', { style: { '--i': Math.min(i, 14) } }, h('span', { class: 'tl-i ' + cls }, ic),
-      h('div', null, h('b', null, (e.type || '').toUpperCase()), e.jail ? h('span', { class: 'pill' }, e.jail) : null, e.detail ? h('div', { class: 'dim wrap' }, e.detail) : null),
+      h('div', null, h('b', null, TL_LABEL[e.type] || (e.type || '').toUpperCase()), e.jail ? h('span', { class: 'pill' }, e.jail) : null, e.detail ? h('div', { class: 'dim wrap' }, e.detail) : null),
       h('span', { class: 'dim mono tl-t', title: fmtTime(e.ts) }, agoEl(e.ts)));
   }));
 }

@@ -94,6 +94,30 @@ CREATE TABLE IF NOT EXISTS cf_events (
 CREATE INDEX IF NOT EXISTS idx_cf_ts ON cf_events (ts);
 CREATE INDEX IF NOT EXISTS idx_cf_ip ON cf_events (ip, ts);
 
+-- IP Access Rules at Cloudflare: one row per rule (IP and zone/account), kept after removal for history
+CREATE TABLE IF NOT EXISTS cf_blocks (
+    id      INTEGER PRIMARY KEY,
+    ip      TEXT    NOT NULL,
+    scope   TEXT    NOT NULL,
+    rule_id TEXT,
+    mode    TEXT,
+    reason  TEXT,
+    jail    TEXT,
+    owned   INTEGER NOT NULL DEFAULT 1,
+    created REAL    NOT NULL,
+    removed REAL,
+    note    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cf_blocks_ip ON cf_blocks (ip, created);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cf_blocks_live ON cf_blocks (ip, scope) WHERE removed IS NULL;
+
+-- IPs blocked at Cloudflare by hand from the dashboard (kept until removed by hand)
+CREATE TABLE IF NOT EXISTS cf_manual (
+    ip      TEXT PRIMARY KEY,
+    added   REAL NOT NULL,
+    by_user TEXT
+);
+
 CREATE TABLE IF NOT EXISTS state (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -177,6 +201,8 @@ class Database:
             removed["failures"] = w.execute("DELETE FROM failures WHERE ts < ?", (cutoff,)).rowcount
             removed["cf_events"] = w.execute("DELETE FROM cf_events WHERE ts < ?", (cutoff,)).rowcount
             removed["http"] = w.execute("DELETE FROM http_requests WHERE ts < ?", (http_cutoff,)).rowcount
+            removed["cf_blocks"] = w.execute(
+                "DELETE FROM cf_blocks WHERE removed IS NOT NULL AND removed < ?", (cutoff,)).rowcount
             # Requests from addresses fail2ban never flagged are noise after a short while
             removed["http_noise"] = w.execute(
                 """DELETE FROM http_requests WHERE ts < ? AND ip NOT IN (
@@ -185,6 +211,7 @@ class Database:
             ).rowcount
             removed["ips"] = w.execute(
                 """DELETE FROM ips WHERE ip NOT IN (
-                       SELECT ip FROM events UNION SELECT ip FROM failures UNION SELECT ip FROM cf_events)"""
+                       SELECT ip FROM events UNION SELECT ip FROM failures UNION SELECT ip FROM cf_events
+                       UNION SELECT ip FROM cf_blocks UNION SELECT ip FROM cf_manual)"""
             ).rowcount
         return removed

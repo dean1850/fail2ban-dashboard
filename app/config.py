@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 
 log = logging.getLogger("f2bd")
 
@@ -74,6 +74,24 @@ def _timezone() -> ZoneInfo:
         return ZoneInfo("UTC")
 
 
+CF_BLOCK_POLICIES = ("off", "manual", "auto")
+CF_BLOCK_MODES = ("block", "managed_challenge", "js_challenge", "challenge")
+
+
+def _choice(name: str, default: str, allowed: tuple[str, ...]) -> str:
+    value = _str(name).lower()
+    if not value:
+        return default
+    if value in ("true", "yes", "on", "1"):
+        value = "auto" if "auto" in allowed else default
+    elif value in ("false", "no", "0", "none"):
+        value = "off" if "off" in allowed else default
+    if value not in allowed:
+        log.warning("%s=%r is not one of %s, using %s", name, value, ", ".join(allowed), default)
+        return default
+    return value
+
+
 def parse_jail_labels(raw: str) -> dict[str, tuple[str | None, str | None]]:
     """Parse JAIL_LABELS: "jail=Service:Attack type, other-jail=Service".
 
@@ -135,6 +153,12 @@ class Settings:
     cf_zone_ids: list = field(default_factory=list)
     cf_poll_seconds: int = 120
     cf_backfill_hours: int = 24
+    # Cloudflare blocking (IP Access Rules)
+    cf_block: str = "off"  # off | manual | auto
+    cf_block_mode: str = "block"
+    cf_block_jails: list = field(default_factory=list)
+    cf_account_id: str = ""
+    cf_block_sync_minutes: int = 10
     # behaviour
     jail_labels: dict = field(default_factory=dict)
     refresh_seconds: int = 10
@@ -149,6 +173,17 @@ class Settings:
     @property
     def cloudflare_enabled(self) -> bool:
         return bool(self.cf_api_token and self.cf_zone_ids)
+
+    @property
+    def cf_block_scopes(self) -> list[tuple[str, str]]:
+        """Where IP Access Rules go: one account, or each zone in CF_ZONE_IDS."""
+        if self.cf_account_id:
+            return [("accounts", self.cf_account_id)]
+        return [("zones", z) for z in self.cf_zone_ids]
+
+    @property
+    def cf_block_enabled(self) -> bool:
+        return self.cf_block in ("manual", "auto") and bool(self.cf_api_token) and bool(self.cf_block_scopes)
 
     @property
     def home(self) -> dict | None:
@@ -196,6 +231,11 @@ def load_settings() -> Settings:
         cf_zone_ids=_list("CF_ZONE_IDS"),
         cf_poll_seconds=_int("CF_POLL_SECONDS", 120, minimum=30),
         cf_backfill_hours=_int("CF_BACKFILL_HOURS", 24, minimum=1),
+        cf_block=_choice("CF_BLOCK", "off", CF_BLOCK_POLICIES),
+        cf_block_mode=_choice("CF_BLOCK_MODE", "block", CF_BLOCK_MODES),
+        cf_block_jails=[j.lower() for j in _list("CF_BLOCK_JAILS")],
+        cf_account_id=_str("CF_ACCOUNT_ID"),
+        cf_block_sync_minutes=_int("CF_BLOCK_SYNC_MINUTES", 10, minimum=2),
         jail_labels=parse_jail_labels(_str("JAIL_LABELS")),
         refresh_seconds=_int("REFRESH_SECONDS", 10, minimum=2),
         ingest_interval=max(1.0, float(_int("INGEST_SECONDS", 3, minimum=1))),

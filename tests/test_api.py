@@ -180,3 +180,49 @@ def test_static_files_are_served(client):
     assert client.get("/vendor/d3.min.js").status_code == 200
     assert client.get("/data/countries-50m.json").status_code == 200
     assert client.get("/../app/main.py").status_code == 404
+
+
+def test_cloudflare_block_off_by_default(client):
+    login(client)
+    h = {"X-Requested-With": "fetch"}
+    assert client.post("/api/ip/1.2.3.4/cf-block", headers=h).status_code == 503
+    d = client.get("/api/ip/1.2.3.4").json()
+    assert d["edge"] == {"enabled": False, "cloudflare_events": False}
+    s = client.get("/api/summary").json()
+    assert s["sources"]["edge"]["enabled"] is False and s["kpis"]["edge_blocked"] is None
+
+
+def test_cloudflare_block_endpoints(client, monkeypatch):
+    from app import cf_block
+    from app.cf_block import EdgeBlocker, MemoryAccessRules
+    monkeypatch.setattr(cf_block, "REMOVE_GRACE", 0)
+    col = client.collector
+    rules = MemoryAccessRules()
+    col.edge = EdgeBlocker(col.db, rules, [("zones", "z1")], "auto", active_fn=col.active_by_ip,
+                           is_public=col.is_public, notify=col.notify)
+    col.edge.reconcile(full=True)
+    # 1.2.3.4 is banned; 104.16.0.1 is banned too but is a Cloudflare proxy address, so it is never blocked
+    assert {rule["configuration"]["value"] for rule in rules.rules.values()} == {"1.2.3.4"}
+
+    h = {"X-Requested-With": "fetch"}
+    assert client.post("/api/ip/8.8.8.8/cf-block", headers=h).status_code == 401  # not logged in
+    login(client)
+    d = client.get("/api/ip/1.2.3.4").json()
+    assert d["edge"]["blocked"] and d["edge"]["auto_jail"] == "npm-jellyfin" and d["edge"]["can_control"]
+    assert any(t["type"] == "edge-block" for t in d["timeline"])
+    items = {i["ip"]: i for i in client.get("/api/ips?range=24h").json()["items"]}
+    assert items["1.2.3.4"]["edge_blocked"] and not items["8.8.8.8"]["edge_blocked"]
+    s = client.get("/api/summary").json()
+    assert s["kpis"]["edge_blocked"] == 1 and s["sources"]["edge"]["ok"]
+    assert "1 IP blocked in 1 zone" in s["sources"]["edge"]["detail"]
+
+    r = client.post("/api/ip/8.8.8.8/cf-block", headers=h)
+    assert r.status_code == 200 and "Blocked 8.8.8.8" in r.json()["message"]
+    assert client.get("/api/ip/8.8.8.8").json()["edge"]["manual"]
+    assert client.post("/api/ip/104.16.0.1/cf-block", headers=h).status_code == 400
+    assert client.post("/api/ip/8.8.8.8/cf-block").status_code == 403  # CSRF header missing
+
+    r = client.post("/api/ip/1.2.3.4/cf-unblock", headers=h).json()
+    assert r["kept"] and "still banned" in r["message"]
+    r = client.post("/api/ip/8.8.8.8/cf-unblock", headers=h).json()
+    assert r["removed"] == 1 and not client.get("/api/ip/8.8.8.8").json()["edge"]["blocked"]

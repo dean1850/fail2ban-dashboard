@@ -24,6 +24,8 @@ from .geoip import is_public
 
 log = logging.getLogger("f2bd.npm")
 
+MIN_SAMPLE = 50  # requests from the internet before judging whether NPM sees real visitor IPs
+
 LINE_RE = re.compile(
     r'^\[(?P<time>[^\]]+)\]\s+(?:\S+\s+\S+\s+)?(?P<status>\d{3})\s+-\s+(?P<method>\S+)\s+(?P<scheme>\S+)\s+'
     r'(?P<host>\S+)\s+"(?P<uri>[^"]*)"\s+\[Client\s+(?P<ip>[^\]]+)\]\s+\[Length\s+[^\]]*\]\s+\[Gzip\s+[^\]]*\]'
@@ -87,7 +89,7 @@ class NPMLogs:
         self.ignore_networks = list(ignore_networks or [])
         self.status = {"ok": False, "detail": "Not configured"}
         self.enabled = False
-        self.cloudflare_share = 0.0  # share of recent requests whose client IP is Cloudflare's
+        self.cloudflare_share = 0.0  # share of recent requests from the internet whose client IP is Cloudflare's
         self._cf_seen = 0
         self._total_seen = 0
 
@@ -123,8 +125,12 @@ class NPMLogs:
         state = {k: v for k, v in state.items() if k in live}
         self.db.set_state("npm_logs", state)
         detail = f"{len(files)} access logs"
-        if self._total_seen >= 50:
+        if self._total_seen >= MIN_SAMPLE:
             self.cloudflare_share = self._cf_seen / self._total_seen
+            if self.cloudflare_share > 0.05:
+                detail += f" · {self.cloudflare_share:.0%} of clients are Cloudflare addresses, not visitors"
+            else:
+                detail += " · visitor IPs look right"
         self.status = {"ok": True, "detail": detail}
         return inserted
 
@@ -160,9 +166,12 @@ class NPMLogs:
             rec = parse_line(line)
             if rec is None:
                 continue
-            self._total_seen += 1
+            # LAN clients say nothing about Cloudflare, and would hide a missing real-IP setup
             if is_cloudflare(rec["ip"]):
                 self._cf_seen += 1
+                self._total_seen += 1
+            elif is_public(rec["ip"]):
+                self._total_seen += 1
             if self._skip(rec["ip"]):
                 continue
             rows.append(rec)

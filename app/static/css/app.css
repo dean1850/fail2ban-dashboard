@@ -99,6 +99,7 @@ select option { background: #0a1224; }
 .pill { display: inline-block; padding: 0 7px; margin: 1px 3px 1px 0; border-radius: 10px; font-size: 12px; border: 1px solid var(--line2); color: var(--muted); white-space: nowrap; }
 .pill.cy { color: #7fefff; border-color: rgba(0, 229, 255, .35); background: rgba(0, 229, 255, .06); }
 .pill.edge { color: var(--violet); border-color: rgba(167, 139, 250, .5); }
+.pill.edge-on { color: #e9e2ff; border-color: var(--violet); background: rgba(167, 139, 250, .22); }
 .pills { display: inline-flex; flex-wrap: wrap; margin-right: 4px; }
 .iplink { background: none; border: 0; color: var(--cyan); cursor: pointer; padding: 0; } .iplink:hover { text-decoration: underline; }
 
@@ -322,6 +323,9 @@ button.hb { cursor: pointer; } button.hb:hover { background: rgba(0, 229, 255, .
 .jail-row.active { border-color: rgba(255, 45, 85, .5); background: rgba(255, 45, 85, .07); }
 .jail-row small { color: var(--muted); } .jail-act { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .ban-ctl { display: flex; gap: 8px; } .ban-ctl select { flex: 1; }
+.edge-st { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; } .edge-act { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.btn.edge-b { background: rgba(167, 139, 250, .16); border-color: var(--violet); color: #e9e2ff; }
+.btn.edge-b:hover:not(:disabled) { background: rgba(167, 139, 250, .3); box-shadow: 0 0 16px rgba(167, 139, 250, .4); }
 .tl { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow: auto; }
 .tl li { display: grid; grid-template-columns: 26px 1fr auto; gap: 8px; padding: 5px 0; align-items: start; animation: slidein .4s both; animation-delay: calc(var(--i) * 25ms); border-bottom: 1px dashed rgba(0, 229, 255, .07); }
 .tl-i { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; border: 1px solid; } .tl-i.ban { color: var(--red); border-color: var(--red); } .tl-i.ok { color: var(--green); border-color: var(--green); } .tl-i.inc { color: var(--orange); border-color: var(--orange); } .tl-i.fail { color: var(--orange); border-color: rgba(255, 159, 28, .5); } .tl-i.http { color: var(--cyan); border-color: var(--cyan); } .tl-i.edge { color: var(--violet); border-color: var(--violet); }

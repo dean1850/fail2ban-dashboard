@@ -80,7 +80,7 @@ function setLive(st) {
   $('b', el).textContent = st === 'live' ? 'LIVE' : st === 'polling' ? 'POLLING' : 'OFFLINE';
 }
 
-const SRC = [['log', 'LOG'], ['socket', 'SOCKET'], ['geoip', 'GEO'], ['npm', 'NPM'], ['cloudflare', 'CF'], ['rdns', 'DNS']];
+const SRC = [['log', 'LOG'], ['socket', 'SOCKET'], ['geoip', 'GEO'], ['npm', 'NPM'], ['cloudflare', 'CF'], ['edge', 'EDGE'], ['rdns', 'DNS']];
 function drawLights(sources) {
   $('#lights').replaceChildren(...SRC.map(([k, l]) => {
     const s = sources?.[k];
@@ -103,6 +103,7 @@ const KPIS = [
   { id: 'unique_ips', label: 'Unique IPs', prev: 'unique_ips_prev', color: C.cyan },
   { id: 'countries', label: 'Countries', color: C.cyan },
   { id: 'cf_events', label: 'Cloudflare events', prev: 'cf_events_prev', spark: 'cf_events', color: C.edge, src: 'cloudflare' },
+  { id: 'edge_blocked', label: 'Edge blocks', color: C.edge, src: 'edge' },
 ];
 function drawKpis(s) {
   const box = $('#kpis');
