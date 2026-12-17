@@ -361,7 +361,8 @@ class Queries:
         version = version_tuple(getattr(sock, "version", None))
         buggy = "cloudflare-token" in names and version is not None and version < CF_TOKEN_ACTION_FIXED
         bug = (f"fail2ban {sock.version}'s cloudflare-token action can delete the wrong rule in Cloudflare when it "
-               "unbans (fixed in fail2ban 1.1.1).") if buggy else ""
+               "unbans (fixed in fail2ban 1.1.1). Switch off its unban before removing it: see the setup "
+               "guide (docs/SETUP-GUIDE.md).") if buggy else ""
         if self.rt.edge.enabled:
             return (f"fail2ban's own Cloudflare action ({', '.join(names)}) runs in {jails}, and CF_BLOCK copies "
                     f"the same bans to Cloudflare. Use one: remove the action from the jail (recommended). {bug}").strip()

@@ -99,3 +99,33 @@ def test_guide_jails_load(tmp_path):
         assert f"['set', '{jail_name}', 'maxretry', {retries}]" in out.stdout
         assert f"['set', '{jail_name}', 'bantime', '{ban}']" in out.stdout
         assert f"['chain', 'DOCKER-USER']" in out.stdout
+
+
+def _unban_off_command(target_dir: Path) -> str:
+    """The guide's command that blanks cloudflare-token's unban, aimed at target_dir."""
+    m = re.search(r"docker exec fail2ban sh -c '(printf [^']*cloudflare-token\.local)'", GUIDE)
+    assert m, "the guide lost its command for switching off cloudflare-token's unban"
+    cmd = m.group(1)
+    assert "/config/fail2ban/action.d/" in cmd
+    return cmd.replace("/config/fail2ban/action.d/", f"{target_dir}/")
+
+
+def test_guide_unban_off_command_writes_the_override(tmp_path):
+    subprocess.run(["sh", "-c", _unban_off_command(tmp_path)], check=True)
+    assert (tmp_path / "cloudflare-token.local").read_text() == "[Definition]\nactionunban =\n"
+
+
+@needs_f2b
+def test_guide_unban_off_command_blanks_the_unban(tmp_path):
+    conf = tmp_path / "conf"
+    subprocess.run(["cp", "-r", str(Path(F2B_SRC, "config")), str(conf)], check=True)
+    subprocess.run(["sh", "-c", _unban_off_command(conf / "action.d")], check=True)
+    log = tmp_path / "x.log"
+    log.write_text("")
+    (conf / "jail.local").write_text(
+        "[sshd]\nenabled = false\n\n[npm-401]\nenabled = true\nfilter = sshd\n"
+        f"logpath = {log}\naction = %(action_)s\n         cloudflare-token[cftoken=\"t\"]\n")
+    out = _f2b("fail2ban-client", "-c", str(conf), "-d")
+    assert out.returncode == 0 and "ERROR" not in out.stdout + out.stderr, out.stdout + out.stderr
+    line = next(l for l in out.stdout.splitlines() if "'action', 'cloudflare-token'" in l)
+    assert "['actionunban', '']" in line and "['actionban', 'curl" in line

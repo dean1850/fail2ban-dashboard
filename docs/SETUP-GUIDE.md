@@ -715,7 +715,19 @@ fail2ban ships its own Cloudflare action, `cloudflare-token`. If your `jail.loca
 
 To switch:
 
-1. In `jail.local`, delete the `cloudflare-token` line, keeping the rest of the `action =` setting. For example, change
+1. **Switch off the action's unban first.** Removing the action from a jail, or restarting fail2ban while it's still there, makes fail2ban lift every ban through it one last time. In 1.1.0 that runs the bug once for every banned address. These two commands blank out the action's unban and reload fail2ban, so nothing is deleted. Your bans stay in place:
+
+   ```bash
+   docker exec fail2ban sh -c 'printf "[Definition]\nactionunban =\n" > /config/fail2ban/action.d/cloudflare-token.local'
+   ```
+
+   ```bash
+   docker exec fail2ban fail2ban-client reload
+   ```
+
+   Leave that file in place. It only affects the `cloudflare-token` action.
+
+2. In `jail.local`, delete the `cloudflare-token` line, keeping the rest of the `action =` setting. For example, change
 
    ```ini
    action = %(action_)s
@@ -728,9 +740,16 @@ To switch:
    action = %(action_)s
    ```
 
-2. Restart fail2ban: `docker restart fail2ban`.
-3. Set up the dashboard's blocking: the token permission in [9.1](#91-make-a-cloudflare-token-for-the-dashboard), and `CF_BLOCK=auto` and `IGNORE_IPS` in [9.2](#92-download-and-fill-in-the-settings). Then run `docker compose up -d` in the dashboard's folder.
-4. In Cloudflare, check **Security › Security rules** for rules of your own that may have gone missing.
+3. Reload fail2ban again:
+
+   ```bash
+   docker exec fail2ban fail2ban-client reload
+   ```
+
+   ✅ **Check:** `docker exec fail2ban fail2ban-client get YOUR-JAIL actions` no longer lists `cloudflare-token` (put your jail's name in place of `YOUR-JAIL`).
+
+4. Set up the dashboard's blocking: the token permission in [9.1](#91-make-a-cloudflare-token-for-the-dashboard), and `CF_BLOCK=auto` and `IGNORE_IPS` in [9.2](#92-download-and-fill-in-the-settings). Then run `docker compose up -d` in the dashboard's folder.
+5. In Cloudflare, check **Security › Security rules** for rules of your own that earlier restarts may have deleted, and add back any that are missing.
 
 The rules fail2ban already made (their note reads `Fail2Ban <jail>`) stay in Cloudflare and keep blocking those addresses. The dashboard never changes rules it didn't make; the IP card labels them **made by fail2ban's own Cloudflare action**. If you unban one of those addresses, delete its rule in Cloudflare as well, or delete them all: the dashboard adds its own rule within ten minutes for every address that is still banned.
 
