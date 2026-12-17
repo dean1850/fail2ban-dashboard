@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#04060d">
+<title>FAIL2BAN // THREAT GRID</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2l11 5v9c0 7-5 12-11 14C10 28 5 23 5 16V7z' fill='%2304101c' stroke='%2300e5ff' stroke-width='2'/%3E%3Ccircle cx='16' cy='15' r='4' fill='%23ff2d55'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/fonts.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div class="bg-grid" aria-hidden="true"></div>
+<div class="bg-vignette" aria-hidden="true"></div>
+<div class="bg-scan" aria-hidden="true"></div>
+
+<noscript><p class="noscript">This dashboard needs JavaScript.</p></noscript>
+
+<!-- LOGIN -->
+<main id="login" class="login" hidden>
+  <div class="login-orbs" aria-hidden="true"><i></i><i></i><i></i></div>
+  <form id="login-form" class="panel login-panel" autocomplete="on">
+    <div class="login-logo" id="login-logo"></div>
+    <h1 class="login-title">FAIL2BAN <span>//</span> THREAT GRID</h1>
+    <p class="login-sub">AUTHENTICATION REQUIRED</p>
+    <label class="field"><span>Username</span><input id="login-user" name="username" autocomplete="username" required autofocus></label>
+    <label class="field"><span>Password</span><input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
+    <label class="check"><input id="login-remember" type="checkbox" checked><span>Remember me</span></label>
+    <p id="login-error" class="login-error" role="alert" aria-live="assertive"></p>
+    <button class="btn primary wide" id="login-submit" type="submit">AUTHENTICATE</button>
+  </form>
+</main>
+
+<!-- APP -->
+<div id="app" hidden>
+  <header class="top">
+    <div class="brand">
+      <span class="logo" id="logo"></span>
+      <h1 class="title">FAIL2BAN <span class="sl">//</span> <b>THREAT GRID</b></h1>
+    </div>
+    <div class="lights" id="lights" aria-label="Data sources"></div>
+    <div class="top-r">
+      <span class="live" id="live" data-state="offline"><i></i><b>OFFLINE</b></span>
+      <span class="clock mono" id="clock"></span>
+      <div class="seg range" id="range" role="group" aria-label="Time range"></div>
+      <div class="user" id="user" hidden>
+        <button class="btn ghost" id="user-btn" aria-haspopup="true" aria-expanded="false"><span id="user-name">admin</span> ▾</button>
+        <div class="menu" id="user-menu" hidden><button class="btn ghost" id="logout-btn">Logout</button></div>
+      </div>
+    </div>
+  </header>
+
+  <div id="warnings" class="warnings"></div>
+  <section class="kpis" id="kpis" aria-label="Key figures"></section>
+
+  <nav class="tabs" id="tabs" role="tablist">
+    <button role="tab" data-tab="map"><span>MAP</span></button>
+    <button role="tab" data-tab="threats"><span>THREATS</span></button>
+    <button role="tab" data-tab="analytics"><span>ANALYTICS</span></button>
+  </nav>
+
+  <main class="views">
+    <section id="tab-map" class="tab" role="tabpanel">
+      <div class="map-layout">
+        <div class="panel map-panel">
+          <div class="map-wrap" id="map-wrap">
+            <svg id="map-svg" role="img" aria-label="World map of attack sources"></svg>
+            <div class="map-ctl tl" id="map-layers"></div>
+            <div class="map-ctl tr">
+              <button class="btn icon" id="z-in" aria-label="Zoom in">+</button>
+              <button class="btn icon" id="z-out" aria-label="Zoom out">−</button>
+              <button class="btn icon" id="z-reset" aria-label="Reset view">⌖</button>
+            </div>
+            <div class="map-legend" id="map-legend"></div>
+            <div class="map-pop" id="map-pop" hidden></div>
+            <div class="map-msg" id="map-msg" hidden></div>
+          </div>
+        </div>
+        <aside class="map-side">
+          <div class="panel feed-panel">
+            <h2 class="ptitle">LIVE FEED <span class="live-dot"></span></h2>
+            <ul class="feed" id="feed"></ul>
+          </div>
+          <div class="panel">
+            <h2 class="ptitle">TOP COUNTRIES</h2>
+            <div id="top-countries" class="hbars"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="tab-threats" class="tab" role="tabpanel">
+      <div class="panel threats-panel">
+        <div class="threats-head">
+          <div class="seg" id="th-view" role="group" aria-label="View">
+            <button data-v="ips" class="on">IPs</button><button data-v="events">EVENTS</button>
+          </div>
+          <span class="total mono" id="th-total"></span>
+          <span class="grow"></span>
+          <button class="btn ghost" id="th-csv">⭳ CSV</button>
+        </div>
+        <div class="filters" id="th-filters"></div>
+        <div class="tbl-wrap"><table class="tbl" id="th-table"></table></div>
+        <div class="tbl-foot"><button class="btn" id="th-more" hidden>LOAD MORE</button></div>
+      </div>
+    </section>
+
+    <section id="tab-analytics" class="tab" role="tabpanel">
+      <div class="an-grid" id="an-grid"></div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP</a></span>
+    <span class="sep">·</span><span id="foot-ver" class="mono">v–</span>
+    <span class="sep">·</span><span class="foot-live"><i class="live-dot"></i>refreshes live</span>
+  </footer>
+</div>
+
+<!-- INFO CARD -->
+<div id="backdrop" class="backdrop"></div>
+<aside id="drawer" class="drawer" aria-hidden="true" role="dialog" aria-label="IP details"></aside>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<div id="modal" class="modal-back" hidden></div>
+
+<script src="vendor/d3.min.js"></script>
+<script src="vendor/topojson-client.min.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

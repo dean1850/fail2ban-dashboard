@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest==9.2.0
+httpx==0.29.0
+mmdb-writer==0.2.7
+netaddr==1.3.0

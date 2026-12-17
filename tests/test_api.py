@@ -1,0 +1,182 @@
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.collector import Collector
+from app.config import load_settings
+from app.db import Database
+from app.main import create_app
+
+TZ = ZoneInfo("Australia/Sydney")
+
+
+def stamp(seconds_ago: float) -> str:
+    return datetime.fromtimestamp(time.time() - seconds_ago, TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+class FakeGeo:
+    enabled = True
+    version = "fake-1"
+    status = {"ok": True, "detail": "fake"}
+
+    def ensure(self, force_check=False):
+        pass
+
+    def lookup(self, ip):
+        table = {"8.8.8.8": ("US", "United States", 37.4, -122.1), "1.2.3.4": ("AU", "Australia", -33.8, 151.2),
+                 "5.6.7.8": ("CN", "China", 39.9, 116.4)}
+        if ip not in table:
+            return None
+        cc, country, lat, lon = table[ip]
+        return {"cc": cc, "country": country, "city": "X", "region": None, "continent": None, "lat": lat, "lon": lon,
+                "asn": 64500, "as_org": "Example Net"}
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    log = tmp_path / "fail2ban.log"
+    lines = [
+        f"{stamp(7200)},000 fail2ban.filter [1]: INFO    [sshd] Found 8.8.8.8 - {stamp(7200)}",
+        f"{stamp(7100)},000 fail2ban.actions [1]: NOTICE  [sshd] Ban 8.8.8.8",
+        f"{stamp(3600)},000 fail2ban.actions [1]: NOTICE  [sshd] Unban 8.8.8.8",
+        f"{stamp(600)},000 fail2ban.filter [1]: INFO    [npm-jellyfin] Found 1.2.3.4 - {stamp(600)}",
+        f"{stamp(500)},000 fail2ban.actions [1]: NOTICE  [npm-jellyfin] Ban 1.2.3.4",
+        f"{stamp(499)},500 fail2ban.observer [1]: NOTICE  [npm-jellyfin] Increase Ban 1.2.3.4 (2 # 2h -> {stamp(-6700)})",
+        f"{stamp(300)},000 fail2ban.filter [1]: INFO    [sshd] Found 5.6.7.8 - {stamp(300)}",
+        f"{stamp(200)},000 fail2ban.actions [1]: NOTICE  [sshd] Ban 104.16.0.1",
+    ]
+    log.write_text("\n".join(lines) + "\n")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("F2B_LOG_FILE", str(log))
+    monkeypatch.setenv("F2B_SOCKET_FILE", str(tmp_path / "missing.sock"))
+    monkeypatch.setenv("NPM_LOG_PATH", str(tmp_path / "no-npm"))
+    monkeypatch.setenv("TZ", "Australia/Sydney")
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "pw")
+    monkeypatch.setenv("HOME_LAT", "51.51")
+    monkeypatch.setenv("HOME_LON", "-0.13")
+    settings = load_settings()
+    settings.data_dir.mkdir(parents=True)
+    db = Database(settings.data_dir / "dashboard.db")
+    collector = Collector(settings, db, geoip=FakeGeo())
+    collector.rdns.enabled = False
+    collector.cycle()
+    app = create_app(settings, collector=collector, start_collector=False)
+    with TestClient(app) as c:
+        c.collector = collector
+        yield c
+
+
+def login(c):
+    r = c.post("/api/login", json={"username": "admin", "password": "pw"}, headers={"X-Requested-With": "fetch"})
+    assert r.status_code == 200
+    return c
+
+
+def test_auth_required(client):
+    assert client.get("/api/summary").status_code == 401
+    assert client.get("/api/session").json()["authenticated"] is False
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/").status_code == 200  # the page itself loads (it shows the login screen)
+    r = client.post("/api/login", json={"username": "admin", "password": "nope"}, headers={"X-Requested-With": "fetch"})
+    assert r.status_code == 401
+    r = client.post("/api/login", json={"username": "admin", "password": "pw"})
+    assert r.status_code == 403  # CSRF header missing
+
+
+def test_summary_and_active_bans(client):
+    login(client)
+    s = client.get("/api/summary?range=24h").json()
+    k = s["kpis"]
+    assert k["bans"] == 3 and k["failures"] == 3 and k["escalations"] == 1
+    assert k["active_bans"] == 2  # 1.2.3.4 and the Cloudflare address; 8.8.8.8 was unbanned
+    assert s["home"] == {"lat": 51.51, "lon": -0.13, "label": "HOME"}
+    assert len(s["spark"]["bans"]) == 24 and sum(s["spark"]["bans"]) == 3
+    assert any("Cloudflare" in w for w in s["warnings"])
+    assert s["sources"]["socket"]["enabled"] is False
+    assert s["sources"]["log"]["ok"] is True
+    assert client.get("/api/session").json()["can_control"] is False
+
+
+def test_log_derived_expiry(client):
+    login(client)
+    item = next(i for i in client.get("/api/ips?range=24h").json()["items"] if i["ip"] == "1.2.3.4")
+    assert item["active"] and abs(item["ban_end"] - (time.time() + 6700)) < 5
+    assert item["services"] == ["Jellyfin"] and item["attack_types"] == ["Brute force"]
+
+
+def test_map_and_filters(client):
+    login(client)
+    m = client.get("/api/map?range=24h").json()
+    assert {p["ip"] for p in m["points"]} == {"8.8.8.8", "1.2.3.4", "5.6.7.8"}
+    assert m["unlocated"] == 1
+    kinds = {p["ip"]: p["kind"] for p in m["points"]}
+    assert kinds == {"8.8.8.8": "ban", "1.2.3.4": "ban", "5.6.7.8": "attempt"}
+
+    r = client.get("/api/ips?range=24h&country=CN,AU").json()
+    assert {i["ip"] for i in r["items"]} == {"1.2.3.4", "5.6.7.8"}
+    # facets ignore their own filter: all countries stay selectable
+    assert {c["cc"] for c in r["facets"]["countries"]} == {"US", "AU", "CN", "--"}
+    r = client.get("/api/ips?range=24h&attack_type=Brute%20force&status=active").json()
+    assert {i["ip"] for i in r["items"]} == {"1.2.3.4", "104.16.0.1"}
+    r = client.get("/api/ips?range=24h&q=jellyfin").json()
+    assert [i["ip"] for i in r["items"]] == ["1.2.3.4"]
+    r = client.get("/api/ips?range=24h&sort=ip&order=asc").json()
+    assert [i["ip"] for i in r["items"]][:2] == ["1.2.3.4", "5.6.7.8"]
+
+
+def test_events(client):
+    login(client)
+    r = client.get("/api/events?range=24h").json()
+    assert r["total"] == 5 and r["items"][0]["ip"] == "104.16.0.1"
+    assert all(i["action"] != "Found" for i in r["items"])
+    r = client.get("/api/events?range=24h&action=found&country=US").json()
+    assert r["total"] == 1 and r["items"][0]["action"] == "Found" and r["items"][0]["cc"] == "US"
+    r = client.get("/api/events?range=24h&service=Jellyfin").json()
+    assert {i["action"] for i in r["items"]} == {"Ban", "Increase Ban"}
+    r = client.get("/api/events?range=1h&ip=8.8.8.8").json()
+    assert r["total"] == 0
+    assert "facets" in r
+
+
+def test_ip_detail(client):
+    login(client)
+    d = client.get("/api/ip/1.2.3.4").json()
+    assert d["active"] and d["bans_active"][0]["jail"] == "npm-jellyfin"
+    assert d["stats"]["bans"] == 1 and d["stats"]["failures"] == 1 and d["stats"]["escalations"] == 1
+    assert d["timeline"][0]["type"] == "increase" and "2h" in d["timeline"][0]["detail"]
+    assert d["geo"]["cc"] == "AU" and d["http"] is None and d["cloudflare"] is None
+    assert d["can_control"] is False
+    assert client.get("/api/ip/9.9.9.9").status_code == 404
+    assert client.get("/api/ip/not-an-ip").status_code == 400
+    assert client.get("/api/ip/104.16.0.1").json()["is_cloudflare"] is True
+
+
+def test_analytics(client):
+    login(client)
+    a = client.get("/api/analytics?range=24h").json()
+    assert a["bucket"] == 3600 and a["tz"] == "Australia/Sydney"
+    assert a["totals"]["bans"] == 3 and a["totals"]["failures"] == 3
+    assert sum(t["bans"] for t in a["timeline"]) == 3
+    assert {x["name"] for x in a["by_service"]} >= {"SSH", "Jellyfin"}
+    assert sum(c[2] for c in a["heatmap"]["cells"]) == 6
+    for rng in ("1h", "7d", "30d", "90d", "1y", "all", "bogus"):
+        assert client.get(f"/api/analytics?range={rng}").status_code == 200
+        assert client.get(f"/api/summary?range={rng}").status_code == 200
+
+
+def test_control_needs_socket(client):
+    login(client)
+    h = {"X-Requested-With": "fetch"}
+    assert client.post("/api/ip/1.2.3.4/unban", json={"jail": None}, headers=h).status_code == 503
+    assert client.post("/api/ip/1.2.3.4/unban", json={"jail": None}).status_code == 403
+    assert client.post("/api/ban", json={"ip": "1.2.3.4", "jail": "sshd"}, headers=h).status_code == 503
+
+
+def test_static_files_are_served(client):
+    assert client.get("/js/main.js").status_code == 200
+    assert client.get("/vendor/d3.min.js").status_code == 200
+    assert client.get("/data/countries-50m.json").status_code == 200
+    assert client.get("/../app/main.py").status_code == 404
