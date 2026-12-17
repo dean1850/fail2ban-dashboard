@@ -194,11 +194,11 @@ Open `http://192.168.0.10:81` in your browser. The first start takes a minute. C
 
 Behind Cloudflare, every request reaches NPM from a Cloudflare address. Cloudflare puts the visitor's real address in a header called `CF-Connecting-IP`, but NPM doesn't read that header out of the box. Without this step, fail2ban would see Cloudflare in the logs instead of the attacker.
 
-Create the file with one line in it:
+Create the file with one line in it. NPM's `data` folder belongs to root, hence `sudo`:
 
 ```bash
-mkdir -p ~/docker/npm/data/nginx/custom
-echo 'real_ip_header CF-Connecting-IP;' > ~/docker/npm/data/nginx/custom/server_proxy.conf
+sudo mkdir -p ~/docker/npm/data/nginx/custom
+echo 'real_ip_header CF-Connecting-IP;' | sudo tee ~/docker/npm/data/nginx/custom/server_proxy.conf
 ```
 
 Check nginx accepts it, then restart NPM:
