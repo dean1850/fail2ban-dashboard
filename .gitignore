@@ -1,0 +1,11 @@
+# your settings (passwords, tokens)
+.env
+# dashboard database, GeoIP files, session key, auth.log
+data/
+# empty folders docker compose creates for optional mounts you didn't set
+unused/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/

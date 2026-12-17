@@ -1,0 +1,333 @@
+# API reference
+
+Every endpoint returns JSON. Times are **Unix epoch seconds (UTC)** in fields named `ts`, `t`, `since`, `until`, `first_seen`, `last_seen`, `ban_end`, `now`; the browser formats them in its own time zone.
+
+When a login is configured (`DASHBOARD_PASSWORD` set), every `/api/*` route except `/api/session`, `/api/login` and `/api/health` answers `401 {"detail": "Not authenticated"}` without a valid session cookie.
+
+State-changing requests (`POST`) must send the header `X-Requested-With: fetch` (CSRF guard) and a JSON body.
+
+## Common query parameter
+
+`range` — one of `1h`, `24h`, `7d`, `30d`, `90d`, `1y`, `all`. Default `24h`. Responses echo `range` and `since` (epoch start of the window, `0` for `all`).
+
+---
+
+## `GET /api/health`
+`{"ok": true, "version": "2.0.0"}`
+
+## `GET /api/session`
+```json
+{
+  "auth_enabled": true,
+  "authenticated": false,
+  "user": null,
+  "can_control": false,
+  "version": "2.0.0"
+}
+```
+`can_control` is true only when logged in **and** the fail2ban socket is reachable. The UI hides Ban/Unban controls otherwise.
+
+## `POST /api/login`
+Body `{"username": "admin", "password": "…", "remember": true}`.
+- `200 {"ok": true}` and sets an HttpOnly cookie `f2bd_session`.
+- `401 {"detail": "Invalid username or password"}`
+- `429 {"detail": "Too many failed attempts. Try again in 14 min."}`
+
+## `POST /api/logout`
+`200 {"ok": true}` and clears the cookie.
+
+---
+
+## `GET /api/summary?range=24h`
+Header KPIs, data-source health and sparklines.
+```json
+{
+  "now": 1797500000,
+  "range": "24h",
+  "since": 1797413600,
+  "seq": 42,
+  "refresh_seconds": 10,
+  "kpis": {
+    "active_bans": 3,
+    "bans": 8,            "bans_prev": 5,
+    "failures": 247,      "failures_prev": 180,
+    "unique_ips": 32,     "unique_ips_prev": 20,
+    "countries": 9,
+    "repeat_offenders": 2,
+    "escalations": 3,
+    "cf_events": 120,     "cf_events_prev": 90
+  },
+  "spark": {
+    "bucket": 3600,
+    "start": 1797413600,
+    "bans":      [0, 1, 0, 2, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0],
+    "failures":  [5, 8, 3, 20, 4, 2, 9, 1, 0, 6, 7, 12, 3, 9, 30, 14, 2, 8, 22, 40, 10, 9, 8, 15],
+    "cf_events": [2, 4, 1, 9, 5, 2, 3, 6, 4, 1, 0, 3, 8, 2, 7, 5, 9, 3, 6, 11, 14, 8, 5, 12]
+  },
+  "sources": {
+    "log":        {"enabled": true,  "ok": true,  "detail": "fail2ban.log · 1.2 MB · 14,203 lines", "last": 1797499990},
+    "socket":     {"enabled": true,  "ok": true,  "detail": "5 jails · v1.1.0"},
+    "geoip":      {"enabled": true,  "ok": true,  "detail": "DB-IP City Lite 2026-12"},
+    "npm":        {"enabled": true,  "ok": true,  "detail": "9 access logs"},
+    "cloudflare": {"enabled": false, "ok": false, "detail": "Not configured"},
+    "rdns":       {"enabled": true,  "ok": true,  "detail": "412 cached"}
+  },
+  "warnings": [
+    "2 banned IPs belong to Cloudflare. Your apps are logging Cloudflare's address instead of the visitor's."
+  ],
+  "jails": ["jellyfin", "npm-docker", "sshd"],
+  "home": {"lat": 51.51, "lon": -0.13, "label": "HOME"}
+}
+```
+- `spark` arrays always have the same length; bucket `i` starts at `start + i*bucket`.
+- `home` is `null` when `HOME_LAT`/`HOME_LON` are not set.
+- A source with `enabled: false` should render as a dim/off status light; `enabled && !ok` as a warning (amber/red).
+
+## `GET /api/map?range=7d`
+One point per IP seen in the window that has a location.
+```json
+{
+  "range": "7d",
+  "since": 1796895200,
+  "home": {"lat": 51.51, "lon": -0.13, "label": "HOME"},
+  "points": [
+    {
+      "ip": "203.0.113.24",
+      "lat": 39.04, "lon": -77.49,
+      "cc": "US", "country": "United States", "city": "Ashburn",
+      "asn": 14618, "as_org": "Amazon.com, Inc.",
+      "kind": "ban",
+      "active": true,
+      "bans": 3, "failures": 12, "cf_events": 0,
+      "first_seen": 1796900000, "last_seen": 1797499000,
+      "jails": ["sshd"], "services": ["SSH"], "attack_types": ["Brute force"]
+    }
+  ],
+  "countries": [
+    {"cc": "US", "country": "United States", "ips": 7, "bans": 5, "failures": 40, "cf_events": 3}
+  ],
+  "unlocated": 2
+}
+```
+- `kind`: `"ban"` = banned at least once in the window (draw **red**); `"attempt"` = only failed attempts, never banned in the window (orange); `"edge"` = only seen in Cloudflare events (violet).
+- `active`: currently banned right now (draw a stronger pulse).
+- At most 3,000 points, most recent first.
+
+## `GET /api/ips`
+Filterable list of IPs with facet counts. Parameters (all optional):
+
+| Param | Values |
+|---|---|
+| `range` | see above |
+| `country` | comma-separated ISO codes, e.g. `US,CN`. `--` means unknown country |
+| `attack_type` | comma-separated attack type names |
+| `service` | comma-separated service names |
+| `jail` | comma-separated jail names |
+| `status` | `active`, `inactive`, `all` (default) |
+| `kind` | `ban`, `attempt`, `edge`, `all` (default) |
+| `q` | substring match on IP, rDNS, city, country, ASN org |
+| `sort` | `last_seen` (default), `first_seen`, `bans`, `failures`, `cf_events`, `ip`, `country` |
+| `order` | `desc` (default), `asc` |
+| `limit` | default 100, max 1000 |
+| `offset` | default 0 |
+
+```json
+{
+  "range": "7d",
+  "since": 1796895200,
+  "total": 57,
+  "items": [
+    {
+      "ip": "203.0.113.24",
+      "cc": "US", "country": "United States", "city": "Ashburn",
+      "asn": 14618, "as_org": "Amazon.com, Inc.",
+      "rdns": "ec2-203-0-113-24.compute-1.amazonaws.com",
+      "kind": "ban",
+      "active": true,
+      "ban_end": 1797514000,
+      "permanent": false,
+      "bans": 3, "failures": 12, "escalations": 2, "cf_events": 0,
+      "first_seen": 1796900000, "last_seen": 1797499000,
+      "jails": ["sshd"], "services": ["SSH"], "attack_types": ["Brute force"],
+      "is_cloudflare": false
+    }
+  ],
+  "facets": {
+    "countries":    [{"cc": "US", "country": "United States", "count": 12}],
+    "attack_types": [{"name": "Brute force", "count": 20}],
+    "services":     [{"name": "SSH", "count": 20}],
+    "jails":        [{"name": "sshd", "count": 20}],
+    "status":       {"active": 3, "inactive": 54},
+    "kinds":        {"ban": 30, "attempt": 25, "edge": 2}
+  }
+}
+```
+Each facet is counted with every **other** filter applied (classic faceted search), so the counts show what selecting that value would give.
+
+## `GET /api/events`
+Raw event feed, newest first.
+
+| Param | Values |
+|---|---|
+| `range`, `country`, `attack_type`, `service`, `jail`, `status`, `q` | as `/api/ips` |
+| `action` | comma-separated from `ban`, `unban`, `increase`, `restore`, `repeal`, `found`. Default: everything except `found` |
+| `ip` | exact IP |
+| `limit` | default 200, max 1000 |
+| `offset` | default 0 |
+
+```json
+{
+  "range": "24h",
+  "since": 1797413600,
+  "total": 512,
+  "items": [
+    {
+      "id": "e123",
+      "ts": 1797499000,
+      "action": "Increase Ban",
+      "jail": "sshd",
+      "service": "SSH",
+      "attack_type": "Brute force",
+      "ip": "203.0.113.24",
+      "cc": "US", "country": "United States", "city": "Ashburn",
+      "lat": 39.04, "lon": -77.49,
+      "count": 3,
+      "duration": "4h",
+      "ban_end": 1797513400
+    }
+  ],
+  "facets": { "countries": [], "attack_types": [], "services": [], "jails": [], "status": {}, "kinds": {} }
+}
+```
+`facets` is the same as in `/api/ips`, for the filter chips. `action` is one of `Ban`, `Unban`, `Increase Ban`, `Restore Ban`, `Repeal Ban`, `Found` (a failed attempt). `count`, `duration`, `ban_end`, `lat`, `lon` may be `null`.
+
+## `GET /api/ip/{ip}`
+Everything known about one IP (the info card). `404` if the IP has never been seen.
+```json
+{
+  "ip": "203.0.113.24",
+  "version": 4,
+  "is_private": false,
+  "is_cloudflare": false,
+  "geo": {
+    "cc": "US", "country": "United States", "region": "Virginia", "city": "Ashburn",
+    "continent": "North America", "lat": 39.04, "lon": -77.49
+  },
+  "asn": 14618,
+  "as_org": "Amazon.com, Inc.",
+  "rdns": "ec2-203-0-113-24.compute-1.amazonaws.com",
+  "rdns_status": "ok",
+  "active": true,
+  "bans_active": [
+    {"jail": "sshd", "since": 1797499000, "until": 1797513400, "permanent": false, "source": "socket"}
+  ],
+  "stats": {
+    "bans": 3, "failures": 12, "escalations": 2, "unbans": 2,
+    "cf_events": 0, "http_requests": 40,
+    "first_seen": 1796900000, "last_seen": 1797499000
+  },
+  "jails": [
+    {"jail": "sshd", "service": "SSH", "attack_type": "Brute force", "bans": 3, "failures": 12, "last": 1797499000}
+  ],
+  "activity": {"bucket": 86400, "start": 1796895200, "bans": [0,1,0,0,1,0,1], "failures": [2,4,0,0,3,0,3]},
+  "timeline": [
+    {"ts": 1797499000, "type": "increase", "jail": "sshd", "detail": "Ban extended to 4h (3rd ban)"},
+    {"ts": 1797499000, "type": "ban",      "jail": "sshd", "detail": null},
+    {"ts": 1797498990, "type": "found",    "jail": "sshd", "detail": null},
+    {"ts": 1797498980, "type": "http",     "jail": null,   "detail": "POST jellyfin.example.com/Users/AuthenticateByName → 401"},
+    {"ts": 1797498970, "type": "cf",       "jail": null,   "detail": "block · firewallCustom · /wp-login.php"}
+  ],
+  "http": {
+    "total": 40,
+    "recent": [
+      {"ts": 1797498980, "host": "jellyfin.example.com", "method": "POST", "path": "/Users/AuthenticateByName", "status": 401, "ua": "python-requests/2.31"}
+    ],
+    "top_paths":   [{"path": "/wp-login.php", "count": 10}],
+    "hosts":       [{"host": "jellyfin.example.com", "count": 30}],
+    "user_agents": [{"ua": "python-requests/2.31", "count": 38}],
+    "statuses":    [{"status": 401, "count": 30}, {"status": 404, "count": 10}]
+  },
+  "cloudflare": {
+    "total": 5,
+    "recent": [
+      {"ts": 1797498970, "action": "block", "source": "firewallCustom", "host": "ha.example.com", "method": "GET", "path": "/wp-login.php", "ua": "Mozilla/5.0 …", "ray": "8f1a2b3c4d5e6f70", "rule_id": "abc123", "country": "US"}
+    ],
+    "actions": [{"action": "block", "count": 4}, {"action": "managed_challenge", "count": 1}]
+  },
+  "links": {
+    "abuseipdb":  "https://www.abuseipdb.com/check/203.0.113.24",
+    "shodan":     "https://www.shodan.io/host/203.0.113.24",
+    "virustotal": "https://www.virustotal.com/gui/ip-address/203.0.113.24",
+    "ipinfo":     "https://ipinfo.io/203.0.113.24"
+  },
+  "can_control": true,
+  "jails_available": ["jellyfin", "npm-docker", "sshd"]
+}
+```
+- `timeline`: newest first, at most 200 entries. `type` is one of `ban`, `unban`, `increase`, `restore`, `repeal`, `found`, `http`, `cf`.
+- `rdns_status`: `ok`, `pending`, `none` (no PTR record), `disabled`.
+- `http` and `cloudflare` are `null` when that source is not configured.
+- `geo` may be `null` (private address or no GeoIP database).
+
+## `GET /api/analytics?range=30d`
+```json
+{
+  "range": "30d",
+  "since": 1794908000,
+  "bucket": 86400,
+  "tz": "Europe/London",
+  "totals": {"bans": 210, "failures": 5400, "unique_ips": 330, "countries": 41, "cf_events": 900, "http_errors": 3100, "escalations": 30},
+  "timeline": [
+    {"t": 1794908000, "bans": 7, "failures": 180, "cf_events": 30, "unique_ips": 12}
+  ],
+  "new_vs_returning": [
+    {"t": 1794908000, "new": 5, "returning": 2}
+  ],
+  "by_country":     [{"cc": "CN", "country": "China", "ips": 50, "bans": 60, "failures": 900}],
+  "by_attack_type": [{"name": "Brute force", "ips": 120, "bans": 90, "failures": 3000}],
+  "by_service":     [{"name": "SSH", "ips": 120, "bans": 90, "failures": 3000}],
+  "by_jail":        [{"name": "sshd", "ips": 120, "bans": 90, "failures": 3000}],
+  "by_asn":         [{"asn": 4134, "as_org": "Chinanet", "ips": 20, "bans": 25, "failures": 400}],
+  "heatmap": {"cells": [[0, 0, 4], [0, 1, 9]], "max": 40},
+  "top_ips":          [{"ip": "203.0.113.24", "cc": "US", "country": "United States", "bans": 3, "failures": 120, "last_seen": 1797499000}],
+  "repeat_offenders": [{"ip": "203.0.113.24", "cc": "US", "country": "United States", "bans": 3, "first_seen": 1796900000, "last_seen": 1797499000}],
+  "top_paths":        [{"path": "/wp-login.php", "count": 300, "ips": 40}],
+  "top_user_agents":  [{"ua": "zgrab/0.x", "count": 120}],
+  "http_status":      [{"status": 404, "count": 2500}],
+  "cf_actions":       [{"action": "block", "count": 600}],
+  "cf_sources":       [{"source": "firewallCustom", "count": 500}]
+}
+```
+- `bucket` is 300 s for `1h`, 3600 s for `24h`, 21600 s for `7d`, and 86400 s for longer ranges. `timeline` and `new_vs_returning` have one entry per bucket, empty buckets included.
+- `heatmap.cells` are `[weekday, hour, count]`, with weekday `0` = Monday, counted in the server's time zone `tz`. `count` is bans plus failed attempts.
+- Lists are capped at 15 entries (top_paths/top_user_agents at 20). The `top_paths`, `top_user_agents`, `http_status`, `cf_*` lists are empty when the source is off.
+
+## `GET /api/jails`
+```json
+{
+  "source": "socket",
+  "jails": [
+    {"name": "sshd", "service": "SSH", "attack_type": "Brute force", "bantime": 600,
+     "currently_banned": 2, "total_banned": 10, "currently_failed": 1, "total_failed": 40}
+  ]
+}
+```
+With `source: "log"` (no socket), the counters other than `name`, `service` and `attack_type` are `null`.
+
+## `POST /api/ip/{ip}/unban`
+Body `{"jail": "sshd"}`, or `{"jail": null}` to unban from every jail.
+`200 {"ok": true, "message": "Unbanned 203.0.113.24 from sshd"}`.
+Errors: `400` bad IP or jail, `403` not allowed (no login or not logged in), `503` socket unavailable.
+
+## `POST /api/ban`
+Body `{"ip": "203.0.113.24", "jail": "sshd"}` → `200 {"ok": true, "message": "Banned 203.0.113.24 in sshd"}`. Same errors as unban.
+
+## `GET /api/stream` (Server-Sent Events)
+- On connect: `event: hello` with `{"seq": 42}`.
+- When new data is ingested: `event: update` with
+  ```json
+  {"seq": 43, "new": {"bans": 1, "unbans": 0, "failures": 3, "cf_events": 0, "http": 5},
+   "latest": [ /* up to 20 new f2b events, same shape as /api/events items, newest first */ ]}
+  ```
+- A `: ping` comment every 15 s keeps proxies from closing the stream.
+- If the stream errors, the client falls back to polling `/api/summary` every `refresh_seconds` and reconnects with backoff.

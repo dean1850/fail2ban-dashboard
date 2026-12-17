@@ -1,11 +1,18 @@
 services:
   fail2ban-dashboard:
-    build: .
+    image: ghcr.io/dean1850/fail2ban-dashboard:latest
+    # build: .        # build from this folder instead of pulling the published image
     container_name: fail2ban-dashboard
     restart: unless-stopped
+    env_file: .env
     ports:
-      - "8070:8070"
+      - "${DASHBOARD_PORT:-8070}:8070"
     volumes:
-      - ${FAIL2BAN_LOG_DIR:?set FAIL2BAN_LOG_DIR in .env}:/logs:ro
-    environment:
-      TZ: ${TZ:-UTC}
+      # fail2ban's log folder (required)
+      - ${FAIL2BAN_LOG_DIR:?Set FAIL2BAN_LOG_DIR in .env}:/logs:ro
+      # folder holding fail2ban.sock: live bans, ban/unban buttons (optional)
+      - ${FAIL2BAN_RUN_DIR:-./unused/fail2ban-run}:/var/run/fail2ban:ro
+      # Nginx Proxy Manager access logs: what attackers requested (optional)
+      - ${NPM_LOG_DIR:-./unused/npm-logs}:/npm-logs:ro
+      # dashboard database, GeoIP files and auth.log
+      - ${DATA_PATH:-./data}:/data

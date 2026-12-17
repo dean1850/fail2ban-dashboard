@@ -1,0 +1,13 @@
+.git
+.github
+.env
+.env.*
+data/
+unused/
+docs/
+tests/
+**/__pycache__
+.pytest_cache
+*.md
+requirements-dev.txt
+docker-compose.yml
