@@ -104,6 +104,7 @@ def test_socket_reads_real_bans(f2b):
     assert abs(ban["since"] - time.time()) < 30
     jail = snap["jails"][0]
     assert jail["bantime"] == 600 and jail["currently_banned"] == 1 and jail["total_failed"] >= 3
+    assert jail["actions"] == ["dummy"]
 
     # permanent bans are reported as such; entries that aren't IP addresses are left out
     sock.send("set", "dashtest", "bantime", "-1")

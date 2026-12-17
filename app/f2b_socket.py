@@ -162,6 +162,14 @@ class F2BSocket:
                     out["banned"] = [str(v) for v in value] if isinstance(value, (list, tuple)) else str(value).split()
         return out
 
+    def actions(self, jail: str) -> list[str]:
+        """Names of the actions a jail runs, from `get <jail> actions` (for example iptables-allports)."""
+        try:
+            result = self.send("get", jail, "actions")
+        except F2BError:
+            return []
+        return [str(a) for a in result] if isinstance(result, (list, tuple, set, frozenset)) else []
+
     def bantime(self, jail: str) -> int | None:
         try:
             return int(self.send("get", jail, "bantime"))
@@ -223,7 +231,8 @@ class F2BSocket:
             for name in self.jails():
                 st = self.jail_status(name)
                 bt = self.bantime(name)
-                jails.append({"name": name, "bantime": bt, **{k: v for k, v in st.items() if k != "banned"}})
+                jails.append({"name": name, "bantime": bt, "actions": self.actions(name),
+                              **{k: v for k, v in st.items() if k != "banned"}})
                 bans.extend(self.bans_with_time(name, bt))
         except F2BError as exc:
             self.status = {"ok": False, "detail": str(exc)}

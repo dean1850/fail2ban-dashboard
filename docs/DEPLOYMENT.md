@@ -2,6 +2,8 @@
 
 This guide takes you from nothing to a running dashboard, then through the optional extras, putting it behind a reverse proxy, updating, backups and troubleshooting. For what each screen does once it's running, see the [user guide](USER-GUIDE.md).
 
+Starting from scratch, without fail2ban, Nginx Proxy Manager or Cloudflare yet? The [complete setup guide](SETUP-GUIDE.md) sets all of it up step by step, router included.
+
 - [What you need](#what-you-need)
 - [Step 1: find fail2ban's log](#step-1-find-fail2bans-log)
 - [Step 2: download the files](#step-2-download-the-files)
@@ -205,16 +207,18 @@ The **EDGE** light turns green once Cloudflare accepts the token, a banned IP's 
 How it behaves:
 
 - **Never blocked:** Cloudflare's own proxy addresses, private addresses and anything in `IGNORE_IPS`.
-- **Only its own rules:** each rule's note reads `fail2ban-dashboard: <jail>` (or `fail2ban-dashboard: manual`). The dashboard only ever changes or removes rules with that note, so rules you made yourself, or that fail2ban's `cloudflare-token` action made, are left alone.
+- **Only its own rules:** each rule's note reads `fail2ban-dashboard: <jail>` (or `fail2ban-dashboard: manual`). The dashboard only ever changes or removes rules with that note, so rules you made yourself, or that fail2ban's `cloudflare-token` action made, are left alone. The IP card says who made such a rule.
 - **When a ban ends,** the block is lifted about a minute and a half later. Restarting fail2ban lifts and restores every ban, and the delay stops that from removing and re-adding every rule. Unbanning from the dashboard lifts it straight away.
 - **Every 10 minutes** the dashboard compares its list with Cloudflare's. It puts back its rules that someone deleted while the ban still holds, and removes its rules left over from while the dashboard was down.
 - **By hand:** **BLOCK AT CLOUDFLARE** on the IP card blocks an address until you press **REMOVE CLOUDFLARE BLOCK**, whatever fail2ban does. Like ban and unban, it needs a login.
 - **Changing `CF_BLOCK_MODE`** replaces the dashboard's existing rules with ones in the new mode.
 - **Turning it off:** `CF_BLOCK=off` stops all changes and leaves the rules in Cloudflare. To clear the automatic ones, set `CF_BLOCK=manual` for a few minutes first, or delete the rules whose note starts with `fail2ban-dashboard` from IP Access Rules in Cloudflare's dashboard.
 
+**Already using fail2ban's own `cloudflare-token` action** in a jail? Use one or the other, not both: remove the action from the jail and let the dashboard do it. In fail2ban 1.1.0, which the LinuxServer.io image ships, that action's unban can delete the wrong rule in Cloudflare. The dashboard reads each jail's actions over the socket and shows a warning while both are on. The [setup guide](SETUP-GUIDE.md#already-using-fail2bans-own-cloudflare-action) explains how to switch.
+
 Some addresses are shared. Cloudflare's WARP VPN and iCloud Private Relay send many people's traffic out of the same Cloudflare-owned addresses (network AS13335, for example 104.28.x.x). Those aren't Cloudflare's proxy: Cloudflare itself sees them as the visitor, so blocking one does block the attacker, along with anyone else using that address at the time. If that worries you, set `CF_BLOCK_MODE=managed_challenge`. App clients, such as Jellyfin's or Home Assistant's, can't answer a challenge, though.
 
-Attackers who find your server's own address can skip Cloudflare altogether. fail2ban's firewall ban still catches those. To shut that door, accept web traffic (ports 80 and 443) only from [Cloudflare's ranges](https://www.cloudflare.com/ips/) and your LAN, or use a Cloudflare Tunnel so no port needs to be open. Keep a way in that doesn't go through Cloudflare, such as your LAN or a VPN, before you change firewall rules.
+Attackers who find your server's own address can skip Cloudflare altogether. fail2ban's firewall ban still catches those. To shut that door, accept web traffic (ports 80 and 443) only from [Cloudflare's ranges](SETUP-GUIDE.md#cloudflares-ip-ranges) and your LAN, or use a Cloudflare Tunnel so no port needs to be open. The setup guide shows how [on your router](SETUP-GUIDE.md#6-set-up-your-router-only-cloudflare-may-connect). Keep a way in that doesn't go through Cloudflare, such as your LAN or a VPN, before you change firewall rules.
 
 ### Map, location and names
 
@@ -453,6 +457,7 @@ docker compose exec fail2ban-dashboard ls -l /logs /var/run/fail2ban /npm-logs
 | CF light amber | The tooltip shows Cloudflare's error. Usually the token lacks **Zone › Analytics › Read** for that zone, or a zone ID is wrong |
 | Warning that banned IPs belong to Cloudflare, or that NPM requests show Cloudflare addresses | Your apps or NPM log Cloudflare's address instead of the visitor's. Set up real-IP, see [Behind Cloudflare](#behind-cloudflare-log-the-visitors-address-not-cloudflares) |
 | EDGE light amber, or a warning that Cloudflare refused to manage IP Access Rules | The tooltip shows Cloudflare's error. Usually the token lacks **Zone › Firewall Services › Edit** (with `CF_ACCOUNT_ID`: **Account › Account Firewall Access Rules › Edit**). After fixing the token, restart the container or block an IP by hand to try again at once |
+| Warning that fail2ban's own Cloudflare action runs in a jail | The jail's `action =` includes `cloudflare-token`. Remove that line from the jail and restart fail2ban, see [switching](SETUP-GUIDE.md#already-using-fail2bans-own-cloudflare-action) |
 | A banned IP isn't blocked at Cloudflare | Open its card: the **Cloudflare block** section says why, for example a private or `IGNORE_IPS` address, a jail not in `CF_BLOCK_JAILS`, or Cloudflare's refusal |
 | Header shows POLLING instead of LIVE | A proxy between you and the dashboard buffers the event stream. Turn off response buffering for `/api/stream`. The page still refreshes every `REFRESH_SECONDS` |
 | "Too many failed attempts" at login | Wait 15 minutes, or restart the container with `docker compose restart` |

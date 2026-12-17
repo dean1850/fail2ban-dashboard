@@ -104,6 +104,7 @@ function body(d) {
   out.push(jailsSection(d));
   if (d.can_control && d.jails_available?.length) out.push(banControl(d));
   if (d.edge?.enabled) out.push(edgeSection(d));
+  else if (d.active && d.edge?.f2b_action_jails?.length) out.push(h('div', { class: 'callout' }, `fail2ban's own Cloudflare action in ${d.edge.f2b_action_jails.join(', ')} copies this ban to Cloudflare, so requests through Cloudflare's proxy are stopped there.`));
   else if (d.active && d.edge?.cloudflare_events) out.push(h('div', { class: 'callout' }, "This ban is in your server's firewall only. Requests that come through Cloudflare's proxy arrive from Cloudflare's addresses, so they still reach your server. Set CF_BLOCK=auto to block banned IPs at Cloudflare too."));
   out.push(sect('ACTIVITY', h('div', { class: 'act-chart', ref: null }, ((host) => { setTimeout(() => miniActivity(host, d.activity)); return host; })(h('div', { class: 'act-host' }))),
     h('div', { class: 'legend inline' }, h('span', null, h('i', { style: { background: C.ban } }), 'bans'), h('span', null, h('i', { style: { background: C.fail } }), 'failures'))));
@@ -153,7 +154,10 @@ function edgeSection(d) {
   else if (e.policy === 'manual') why = 'CF_BLOCK=manual: only IPs you block here are blocked at Cloudflare.';
   const kids = [h('div', { class: 'edge-st' }, st)];
   if (why) kids.push(h('div', { class: 'dim' }, why));
-  if (e.foreign) kids.push(h('div', { class: 'dim' }, 'Cloudflare already had a rule for this IP that the dashboard did not make; it is never removed from here.'));
+  if (e.foreign) {
+    const n = e.foreign_note ? ` (${e.foreign_note.charAt(0).toLowerCase()}${e.foreign_note.slice(1)})` : '';
+    kids.push(h('div', { class: 'dim' }, `Cloudflare already had a rule for this IP that the dashboard did not make${n}; it is never removed from here.`));
+  }
   if (e.error) kids.push(h('div', { class: 'callout warn' }, 'Cloudflare refused: ', e.error));
   if (e.can_control && !e.ineligible) {
     const act = [];

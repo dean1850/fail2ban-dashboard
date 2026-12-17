@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 
 log = logging.getLogger("f2bd")
 

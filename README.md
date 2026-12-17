@@ -6,6 +6,8 @@ A live, self-hosted threat map for [fail2ban](https://github.com/fail2ban/fail2b
 
 It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager's access logs and Cloudflare's firewall events, and it can block banned IPs at Cloudflare's edge. Everything is stored in a small SQLite database, and the page updates the moment fail2ban bans someone. One container, configured from one `.env` file.
 
+> **New to self-hosting?** The [complete setup guide](docs/SETUP-GUIDE.md) builds everything from scratch, one step at a time: Docker, a domain on Cloudflare with **Full (strict)** encryption, Nginx Proxy Manager, a router that only lets Cloudflare in (with [Cloudflare's IP ranges](#cloudflare-ip-ranges-for-your-router)), fail2ban and this dashboard.
+
 ## Features
 
 - **Map:** a dot per attacking IP, coloured by what happened (red banned, amber failed attempts only, violet blocked at the Cloudflare edge), with a pulse on active bans and arcs to your home location. Zoom, pan and clustering, plus a live feed and the top countries.
@@ -20,6 +22,7 @@ It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager
 
 ## Documentation
 
+- **[Complete setup guide](docs/SETUP-GUIDE.md):** for beginners, from an empty server to everything working and tested: Docker, Cloudflare, Nginx Proxy Manager, router, fail2ban and the dashboard.
 - **[Deployment guide](docs/DEPLOYMENT.md):** installing step by step, connecting fail2ban's socket, Nginx Proxy Manager and Cloudflare, running behind a reverse proxy, Portainer, updating, backups and troubleshooting.
 - **[User guide](docs/USER-GUIDE.md):** what every screen shows and how to use it, with screenshots.
 - **[API reference](docs/API.md):** the JSON API the page uses.
@@ -48,7 +51,7 @@ docker compose up -d
 
 Open `http://<server-ip>:8070`. The first start downloads the free DB-IP location databases and reads fail2ban's whole log, rotated files included, so give it a minute.
 
-Not sure where fail2ban's log is, or want the socket, Nginx Proxy Manager, Cloudflare and a login set up too? Follow the [deployment guide](docs/DEPLOYMENT.md).
+Not sure where fail2ban's log is, or want the socket, Nginx Proxy Manager, Cloudflare and a login set up too? Follow the [deployment guide](docs/DEPLOYMENT.md). Starting from scratch? Follow the [complete setup guide](docs/SETUP-GUIDE.md).
 
 Want to look first? `docker run --rm -p 8070:8070 -e DEMO_MODE=true ghcr.io/dean1850/fail2ban-dashboard` runs it with made-up attacks.
 
@@ -69,6 +72,48 @@ Only fail2ban's log is required. Everything else is optional, and each source li
 Set `TZ` to the same time zone fail2ban uses: its log has local times without a zone. The default log format and the verbose `-vv` format (LinuxServer.io's `VERBOSITY=-vv`) both work.
 
 Without a password, keep the dashboard on your LAN or a VPN: it lists IP addresses and your services. To reach it from outside, put it [behind Nginx Proxy Manager](docs/DEPLOYMENT.md#putting-it-behind-nginx-proxy-manager) with a login.
+
+## Cloudflare IP ranges for your router
+
+Behind Cloudflare, your router should forward port 443 only from Cloudflare's addresses, so nobody can skip Cloudflare by connecting to your home address directly. These are the ranges Cloudflare publishes at [cloudflare.com/ips](https://www.cloudflare.com/ips/). The [setup guide](docs/SETUP-GUIDE.md#6-set-up-your-router-only-cloudflare-may-connect) shows how to use them, with ready-to-paste commands for a Ubiquiti EdgeRouter and pointers for pfSense, OPNsense and MikroTik.
+
+<details>
+<summary><b>IPv4</b> (15 ranges: what you need when your DNS record is an <code>A</code> record)</summary>
+
+```text
+173.245.48.0/20
+103.21.244.0/22
+103.22.200.0/22
+103.31.4.0/22
+141.101.64.0/18
+108.162.192.0/18
+190.93.240.0/20
+188.114.96.0/20
+197.234.240.0/22
+198.41.128.0/17
+162.158.0.0/15
+104.16.0.0/13
+104.24.0.0/14
+172.64.0.0/13
+131.0.72.0/22
+```
+
+</details>
+
+<details>
+<summary><b>IPv6</b> (7 ranges: only needed with an <code>AAAA</code> record)</summary>
+
+```text
+2400:cb00::/32
+2606:4700::/32
+2803:f800::/32
+2405:b500::/32
+2405:8100::/32
+2a06:98c0::/29
+2c0f:f248::/32
+```
+
+</details>
 
 ## Configuration
 
@@ -165,7 +210,7 @@ app/
 ├── demo.py          demo mode
 └── static/          the page: HTML, CSS, JavaScript, fonts, map data
 tests/               pytest suite
-docs/                deployment guide, user guide, API reference, screenshots
+docs/                setup guide, deployment guide, user guide, API reference, screenshots
 ```
 
 ## Credits

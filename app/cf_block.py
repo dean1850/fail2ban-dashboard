@@ -105,6 +105,14 @@ def parse_note(note: str) -> tuple[str, str | None]:
     return "auto", rest or None
 
 
+def foreign_note(notes: str) -> str:
+    """How the IP card describes a rule this dashboard didn't make."""
+    if notes.lower().startswith("fail2ban "):
+        jail = notes[len("fail2ban "):].strip()
+        return f"Made by fail2ban's own Cloudflare action{f' (jail {jail})' if jail else ''}"
+    return "A rule you made in Cloudflare"
+
+
 class AccessRulesAPI:
     """Cloudflare's IP Access Rules endpoints."""
 
@@ -167,7 +175,8 @@ class AccessRulesAPI:
         return out
 
     def find(self, scope: tuple[str, str], ip: str) -> dict | None:
-        rules = self.list_rules(scope, {"configuration.target": target_for(ip), "configuration.value": ip})
+        # filter by value only: Cloudflare's list filter takes no "ip6" target
+        rules = self.list_rules(scope, {"configuration.value": ip})
         return next((r for r in rules if rule_ip(r) == ip), None)
 
     def create(self, scope: tuple[str, str], ip: str, mode: str, note: str) -> dict:
@@ -369,9 +378,10 @@ class EdgeBlocker:
                 self.errors[ip] = str(exc)[:300]
                 self._retry[(ip, key)] = time.time() + RETRY_AFTER
                 return False
-            owned = str(existing.get("notes") or "").startswith(NOTE_PREFIX)
+            notes = str(existing.get("notes") or "")
+            owned = notes.startswith(NOTE_PREFIX)
             self._record(ip, key, existing.get("id"), existing.get("mode"), want["reason"], want.get("jail"), owned,
-                         None if owned else "A rule you made in Cloudflare")
+                         None if owned else foreign_note(notes))
         self.errors.pop(ip, None)
         self._retry.pop((ip, key), None)
         return True
@@ -595,6 +605,7 @@ class EdgeBlocker:
             "removing": bool(rows) and want is None,
             "allowed_by_rule": any((r["mode"] or "") == ALLOW_MODE for r in rows),
             "foreign": any(not r["owned"] for r in rows),
+            "foreign_note": next((r["note"] for r in rows if not r["owned"] and r["note"]), None),
             "ineligible": self.ineligible(ip),
             "error": self.errors.get(ip),
         }

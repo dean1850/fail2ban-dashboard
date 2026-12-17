@@ -59,6 +59,10 @@ class FakeCloudflare:
                     return
                 scope, _, q = self._route()
                 rules = [r for r in fake.rules.values() if r["_scope"] == scope]
+                if q.get("configuration.target", ["ip"])[0] not in ("ip", "ip_range", "asn", "country"):
+                    # Cloudflare's list filter has no "ip6" target
+                    self._send(400, {"success": False, "errors": [{"code": 10001, "message": "bad target"}]})
+                    return
                 if "configuration.value" in q:
                     rules = [r for r in rules if r["configuration"]["value"] == q["configuration.value"][0]]
                 page, per = int(q.get("page", ["1"])[0]), int(q.get("per_page", ["20"])[0])
@@ -138,6 +142,7 @@ def test_api_client_roundtrip_and_pagination(cf, monkeypatch):
     assert len(api.list_rules(Z1)) == 3  # two pages
     assert api.list_rules(Z2) == []
     assert api.find(Z1, "203.0.113.2")["id"] == made[1]["id"]
+    assert api.find(Z1, "2001:db8::7")["id"] == made[2]["id"]
     with pytest.raises(CloudflareAPIError) as dup:
         api.create(Z1, "203.0.113.1", "block", "x")
     assert dup.value.duplicate and not dup.value.auth
@@ -199,13 +204,17 @@ def test_jail_filter_and_grace_period(cf, tmp_path):
 
 def test_existing_rule_is_adopted_or_left_alone(cf, tmp_path, monkeypatch):
     monkeypatch.setattr(cf_block, "REMOVE_GRACE", 0)
-    cf.add(Z1, "203.0.113.20", notes="added by fail2ban's own action")
+    cf.add(Z1, "203.0.113.20", notes="Fail2Ban npm-401")  # what fail2ban's cloudflare-token action writes
     cf.add(Z2, "203.0.113.20", mode="whitelist", notes="my phone")
     active = {"203.0.113.20": ban()}
     db, edge = make(tmp_path, cf, active)
     edge.reconcile()
     d = edge.detail("203.0.113.20")
     assert d["foreign"] and d["blocked"] and d["allowed_by_rule"] and d["scopes"] == 1
+    assert d["foreign_note"] in ("Made by fail2ban's own Cloudflare action (jail npm-401)",
+                                 "A rule you made in Cloudflare")
+    assert cf_block.foreign_note("Fail2Ban npm-401") == "Made by fail2ban's own Cloudflare action (jail npm-401)"
+    assert cf_block.foreign_note("my phone") == "A rule you made in Cloudflare"
     active.clear()
     edge.reconcile()
     assert len(cf.rules) == 2  # neither rule was ours, so both stay
