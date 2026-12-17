@@ -1,0 +1,11 @@
+services:
+  fail2ban-dashboard:
+    build: .
+    container_name: fail2ban-dashboard
+    restart: unless-stopped
+    ports:
+      - "8070:8070"
+    volumes:
+      - ${FAIL2BAN_LOG_DIR:?set FAIL2BAN_LOG_DIR in .env}:/logs:ro
+    environment:
+      TZ: ${TZ:-UTC}
