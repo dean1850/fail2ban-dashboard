@@ -270,14 +270,14 @@ Everything known about one IP (the info card). `404` if the IP has never been se
     "blocked": true, "scopes": 2, "since": 1797499005, "rule_mode": "block",
     "manual": false, "auto_jail": "sshd", "wanted": true, "pending": false, "removing": false,
     "allowed_by_rule": false, "foreign": false, "foreign_note": null, "ineligible": null, "error": null,
-    "can_control": true, "cloudflare_events": true, "f2b_action_jails": []
+    "can_control": true, "cloudflare_events": true, "f2b_action_jails": [], "f2b_action_unban": null
   },
   "can_control": true,
   "jails_available": ["jellyfin", "npm-docker", "sshd"]
 }
 ```
 - `timeline`: newest first, at most 200 entries. `type` is one of `ban`, `unban`, `increase`, `restore`, `repeal`, `found`, `http`, `cf`, `edge-block`, `edge-unblock`.
-- `edge`: blocking at Cloudflare. With `CF_BLOCK` off it is only `{"enabled": false, "cloudflare_events": <bool>, "f2b_action_jails": [...]}`. `f2b_action_jails` lists the jails holding this IP whose fail2ban configuration runs fail2ban's own Cloudflare action (`cloudflare-token` or `cloudflare`), which copies the ban to Cloudflare by itself. `manual` means blocked by hand; `auto_jail` is the banning jail whose ban is copied; `ineligible` says why the address is never blocked (Cloudflare's own, private, `IGNORE_IPS`); `foreign` means Cloudflare already had a rule for it that the dashboard didn't make, and `foreign_note` says whose (`Made by fail2ban's own Cloudflare action (jail sshd)` or `A rule you made in Cloudflare`); `error` is Cloudflare's last refusal; `can_control` means the buttons may be used.
+- `edge`: blocking at Cloudflare. With `CF_BLOCK` off it is only `{"enabled": false, "cloudflare_events": <bool>, "f2b_action_jails": [...], "f2b_action_unban": ...}`. `f2b_action_jails` lists the jails holding this IP whose fail2ban configuration runs fail2ban's own Cloudflare action (`cloudflare-token` or `cloudflare`), which copies the ban to Cloudflare by itself. `f2b_action_unban` says what unbanning does to that copy (the worst across those jails, see `cloudflare_unban` in [`/api/jails`](#get-apijails)), or is `null` when no such jail holds the IP. `manual` means blocked by hand; `auto_jail` is the banning jail whose ban is copied; `ineligible` says why the address is never blocked (Cloudflare's own, private, `IGNORE_IPS`); `foreign` means Cloudflare already had a rule for it that the dashboard didn't make, and `foreign_note` says whose (`Made by fail2ban's own Cloudflare action (jail sshd)` or `A rule you made in Cloudflare`); `error` is Cloudflare's last refusal; `can_control` means the buttons may be used.
 - `rdns_status`: `ok`, `pending`, `none` (no PTR record), `disabled`.
 - `http` and `cloudflare` are `null` when that source is not configured.
 - `geo` may be `null` (private address or no GeoIP database).
@@ -322,11 +322,11 @@ Everything known about one IP (the info card). `404` if the IP has never been se
   "jails": [
     {"name": "sshd", "service": "SSH", "attack_type": "Brute force", "bantime": 600,
      "currently_banned": 2, "total_banned": 10, "currently_failed": 1, "total_failed": 40,
-     "actions": ["iptables-multiport"]}
+     "actions": ["iptables-multiport", "cloudflare-token"], "cloudflare_unban": {"cloudflare-token": "fixed"}}
   ]
 }
 ```
-`actions` are the names of the jail's fail2ban actions. With `source: "log"` (no socket), the counters and `actions`, everything other than `name`, `service` and `attack_type`, are `null`.
+`actions` are the names of the jail's fail2ban actions. `cloudflare_unban` covers the ones with `cloudflare` in their name: how each lifts a ban, judged from its unban command. `fixed`: it looks the rule up with a filter (fail2ban 1.1.1, the LinuxServer.io image, or the setup guide's file). `unfiltered`: fail2ban 1.1.0's lookup, which can delete another address's rule. `off`: it does nothing, so the rule stays at Cloudflare. `unknown`: the command couldn't be read or isn't recognised. The command itself is never returned, because it holds the Cloudflare token. With `source: "log"` (no socket), the counters, `actions` and `cloudflare_unban`, everything other than `name`, `service` and `attack_type`, are `null`.
 
 ## `POST /api/ip/{ip}/unban`
 Body `{"jail": "sshd"}`, or `{"jail": null}` to unban from every jail.

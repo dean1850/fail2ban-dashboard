@@ -187,7 +187,8 @@ def test_cloudflare_block_off_by_default(client):
     h = {"X-Requested-With": "fetch"}
     assert client.post("/api/ip/1.2.3.4/cf-block", headers=h).status_code == 503
     d = client.get("/api/ip/1.2.3.4").json()
-    assert d["edge"] == {"enabled": False, "cloudflare_events": False, "f2b_action_jails": []}
+    assert d["edge"] == {"enabled": False, "cloudflare_events": False, "f2b_action_jails": [],
+                         "f2b_action_unban": None}
     s = client.get("/api/summary").json()
     assert s["sources"]["edge"]["enabled"] is False and s["kpis"]["edge_blocked"] is None
 
@@ -229,35 +230,49 @@ def test_cloudflare_block_endpoints(client, monkeypatch):
 
 
 def test_fail2ban_cloudflare_action_detected(client):
-    """A jail running fail2ban's own cloudflare-token action changes the card and adds a warning."""
+    """A jail running fail2ban's own cloudflare-token action changes the card and the warnings,
+    according to what its unban command does."""
     col = client.collector
     now = time.time()
+    jail = {"name": "npm-jellyfin", "bantime": 3600, "actions": ["iptables-allports", "cloudflare-token"],
+            "cloudflare_unban": {"cloudflare-token": "unfiltered"},
+            "currently_failed": 0, "total_failed": 1, "currently_banned": 1, "total_banned": 1}
     col.snapshot = {"time": now, "bans": [
         {"jail": "npm-jellyfin", "ip": "1.2.3.4", "since": now - 500, "until": now + 3000, "permanent": False}],
-        "jails": [{"name": "npm-jellyfin", "bantime": 3600, "actions": ["iptables-allports", "cloudflare-token"],
-                   "currently_failed": 0, "total_failed": 1, "currently_banned": 1, "total_banned": 1},
-                  {"name": "sshd", "bantime": 600, "actions": ["iptables-multiport"],
-                   "currently_failed": 0, "total_failed": 0, "currently_banned": 0, "total_banned": 0}]}
+        "jails": [jail, {"name": "sshd", "bantime": 600, "actions": ["iptables-multiport"], "cloudflare_unban": {},
+                         "currently_failed": 0, "total_failed": 0, "currently_banned": 0, "total_banned": 0}]}
     col._refresh_active()
     login(client)
 
-    # fail2ban 1.1.0: its cloudflare-token unban can delete the wrong rule, so point at CF_BLOCK
-    col.socket.version = "1.1.0"
-    warnings = client.get("/api/summary").json()["warnings"]
-    msg = next(w for w in warnings if "cloudflare-token" in w)
-    assert "fixed in fail2ban 1.1.1" in msg and "npm-jellyfin" in msg and "CF_BLOCK=auto" in msg
-    edge = client.get("/api/ip/1.2.3.4").json()["edge"]
-    assert edge["f2b_action_jails"] == ["npm-jellyfin"] and not edge["enabled"]
+    def cf_warnings():
+        col.seq += 1  # the summary is cached per update
+        return [w for w in client.get("/api/summary").json()["warnings"] if "Cloudflare action" in w]
 
-    # fixed fail2ban and CF_BLOCK off: nothing to warn about
-    col.socket.version = "1.1.1"
-    col.seq += 1  # the summary is cached per update
-    assert not any("cloudflare-token" in w for w in client.get("/api/summary").json()["warnings"])
+    # fail2ban 1.1.0's unban (no -G) can delete the wrong rule
+    [msg] = cf_warnings()
+    assert "fixed in fail2ban 1.1.1" in msg and "npm-jellyfin" in msg and "SETUP-GUIDE" in msg
+    edge = client.get("/api/ip/1.2.3.4").json()["edge"]
+    assert edge["f2b_action_jails"] == ["npm-jellyfin"] and edge["f2b_action_unban"] == "unfiltered"
+    assert not edge["enabled"]
+    jails = {j["name"]: j for j in client.get("/api/jails").json()["jails"]}
+    assert jails["npm-jellyfin"]["cloudflare_unban"] == {"cloudflare-token": "unfiltered"}
+
+    # unban switched off: unbanned addresses stay blocked at Cloudflare
+    jail["cloudflare_unban"] = {"cloudflare-token": "off"}
+    [msg] = cf_warnings()
+    assert "switched off" in msg and "npm-jellyfin" in msg
+    assert client.get("/api/ip/1.2.3.4").json()["edge"]["f2b_action_unban"] == "off"
+
+    # a filtered unban (fail2ban 1.1.1, LinuxServer.io's copy, or the guide's fix): nothing to warn about,
+    # whatever the fail2ban version says
+    col.socket.version = "1.1.0"
+    jail["cloudflare_unban"] = {"cloudflare-token": "fixed"}
+    assert cf_warnings() == []
+    assert client.get("/api/ip/1.2.3.4").json()["edge"]["f2b_action_unban"] == "fixed"
 
     # CF_BLOCK on as well: bans would go to Cloudflare twice
     from app.cf_block import EdgeBlocker, MemoryAccessRules
     col.edge = EdgeBlocker(col.db, MemoryAccessRules(), [("zones", "z1")], "auto", active_fn=col.active_by_ip,
                            is_public=col.is_public, notify=col.notify)
-    col.seq += 1
-    msg = next(w for w in client.get("/api/summary").json()["warnings"] if "cloudflare-token" in w)
+    [msg] = cf_warnings()
     assert "Use one" in msg and "1.1.1" not in msg

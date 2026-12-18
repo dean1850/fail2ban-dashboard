@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ipaddress
-import re
 import threading
 import time
 from collections import Counter, defaultdict
@@ -25,14 +24,6 @@ TIMELINE_TYPES = {"Ban": "ban", "Unban": "unban", "Increase Ban": "increase", "R
                   "Repeal Ban": "repeal"}
 MAP_POINT_LIMIT = 3000
 CF_SHARE_WARN = 0.2  # share of public NPM clients that are Cloudflare proxies before warning
-# fail2ban's cloudflare-token action before 1.1.1 sends its unban lookup without a filter, so
-# Cloudflare returns every rule and it deletes the first one, which may belong to another IP
-CF_TOKEN_ACTION_FIXED = (1, 1, 1)
-
-
-def version_tuple(version: str | None) -> tuple[int, int, int] | None:
-    m = re.match(r"\s*(\d+)\.(\d+)(?:\.(\d+))?", version or "")
-    return (int(m[1]), int(m[2]), int(m[3] or 0)) if m else None
 
 
 def normalize_range(value: str | None) -> str:
@@ -351,24 +342,32 @@ class Queries:
                 out[j["name"]] = names
         return out
 
+    def f2b_cloudflare_unban(self) -> dict[str, dict[str, str]]:
+        """How each jail's Cloudflare actions lift a ban: fixed, unfiltered, off or unknown (see f2b_socket)."""
+        return {j["name"]: j["cloudflare_unban"] for j in (self.rt.snapshot or {}).get("jails", [])
+                if j.get("cloudflare_unban")}
+
     def _f2b_cloudflare_warning(self) -> str | None:
         by_jail = self.f2b_cloudflare_actions()
         if not by_jail:
             return None
         jails = ", ".join(sorted(by_jail))
         names = sorted({a for v in by_jail.values() for a in v})
-        sock = getattr(self.rt, "socket", None)
-        version = version_tuple(getattr(sock, "version", None))
-        buggy = "cloudflare-token" in names and version is not None and version < CF_TOKEN_ACTION_FIXED
-        bug = (f"fail2ban {sock.version}'s cloudflare-token action can delete the wrong rule in Cloudflare when it "
-               "unbans (fixed in fail2ban 1.1.1). Switch off its unban before removing it: see the setup "
-               "guide (docs/SETUP-GUIDE.md).") if buggy else ""
+        states = self.f2b_cloudflare_unban()
+        unfiltered = sorted(j for j, acts in states.items() if "unfiltered" in acts.values())
+        off = sorted(j for j, acts in states.items() if "off" in acts.values())
+        guide = "The setup guide (docs/SETUP-GUIDE.md) shows how to fix it."
+        bug = (f"Its unban in {', '.join(unfiltered)} is fail2ban 1.1.0's, which can delete the wrong rule in "
+               "Cloudflare (fixed in fail2ban 1.1.1).") if unfiltered else ""
         if self.rt.edge.enabled:
             return (f"fail2ban's own Cloudflare action ({', '.join(names)}) runs in {jails}, and CF_BLOCK copies "
-                    f"the same bans to Cloudflare. Use one: remove the action from the jail (recommended). {bug}").strip()
-        if buggy:
-            return (f"{bug} It runs in {jails}. Remove it from the jail and set CF_BLOCK=auto to let the dashboard "
-                    "block banned IPs at Cloudflare instead.")
+                    "the same bans to Cloudflare. Use one: remove the action from the jail, or turn CF_BLOCK off. "
+                    f"{bug}").strip()
+        if unfiltered:
+            return f"fail2ban's own Cloudflare action: {bug} {guide}"
+        if off:
+            return (f"fail2ban's own Cloudflare action in {', '.join(off)} has its unban switched off, so addresses "
+                    f"you unban stay blocked at Cloudflare. {guide}")
         return None
 
     def warnings(self) -> list[str]:
@@ -670,9 +669,15 @@ class Queries:
                     "SELECT action, COUNT(*) AS count FROM cf_events WHERE ip = ? GROUP BY action ORDER BY count DESC", (ip,))],
             }
         f2b_cf = self.f2b_cloudflare_actions()
+        f2b_jails = sorted({b["jail"] for b in active if b["jail"] in f2b_cf})
+        unban_states = {st for j, acts in self.f2b_cloudflare_unban().items() if j in f2b_jails
+                        for st in acts.values()}
         edge = {"enabled": False, "cloudflare_events": bool(self.rt.cloudflare and self.rt.cloudflare.enabled),
                 # jails holding this IP whose fail2ban config already copies the ban to Cloudflare
-                "f2b_action_jails": sorted({b["jail"] for b in active if b["jail"] in f2b_cf})}
+                "f2b_action_jails": f2b_jails,
+                # what unbanning does to that copy: the worst case across those jails
+                "f2b_action_unban": next((st for st in ("unfiltered", "off", "unknown") if st in unban_states),
+                                         "fixed" if unban_states else ("unknown" if f2b_jails else None))}
         if self.rt.edge.enabled or counts["edge_rows"]:
             timeline.extend(self.rt.edge.timeline(ip))
         if self.rt.edge.enabled:
@@ -916,10 +921,11 @@ class Queries:
                 out.append({"name": j["name"], "service": svc, "attack_type": atk, "bantime": j.get("bantime"),
                             "currently_banned": j.get("currently_banned"), "total_banned": j.get("total_banned"),
                             "currently_failed": j.get("currently_failed"), "total_failed": j.get("total_failed"),
-                            "actions": j.get("actions")})
+                            "actions": j.get("actions"), "cloudflare_unban": j.get("cloudflare_unban") or {}})
             return {"source": "socket", "jails": out}
         for name in self.known_jails():
             svc, atk = self.classify(name)
             out.append({"name": name, "service": svc, "attack_type": atk, "bantime": None, "currently_banned": None,
-                        "total_banned": None, "currently_failed": None, "total_failed": None, "actions": None})
+                        "total_banned": None, "currently_failed": None, "total_failed": None, "actions": None,
+                        "cloudflare_unban": None})
         return {"source": "log", "jails": out}

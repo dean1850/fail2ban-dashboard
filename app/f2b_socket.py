@@ -25,6 +25,32 @@ END = b"<F2B_END_COMMAND>"
 CLOSE = b"<F2B_CLOSE_COMMAND>"
 PROTOCOL = 4  # every Python 3 fail2ban can read this
 
+# fail2ban 1.1.0's cloudflare-token action looks the rule up with `curl -X GET --data-urlencode ...` but
+# without -G, so the filter goes in the request body, Cloudflare returns every rule and the action deletes
+# the first one, which may belong to another address. fail2ban 1.1.1 and LinuxServer.io's copy add -G.
+_CURL_GET_FLAG = re.compile(r"(?<!\S)(?:-G|--get)(?!\S)")
+
+
+def cloudflare_unban_state(command: str | None) -> str:
+    """How one of fail2ban's Cloudflare actions lifts a ban, judged from its actionunban command.
+
+    fixed: it looks the rule up with a filter. unfiltered: fail2ban 1.1.0's lookup, which can delete the
+    wrong rule. off: it does nothing, so the rule stays. unknown: the command couldn't be read or isn't
+    recognised. Only the verdict is kept, never the command: it holds the Cloudflare token.
+    """
+    if command is None:
+        return "unknown"
+    if not command.strip():
+        return "off"
+    if _CURL_GET_FLAG.search(command):
+        return "fixed"
+    if "--data-urlencode" in command:
+        return "unfiltered"
+    if "configuration_value=" in command or "configuration.value=" in command:
+        return "fixed"  # filter written into the URL, as in the older cloudflare action
+    return "unknown"
+
+
 _SAFE_BUILTINS = {
     "list", "dict", "tuple", "set", "frozenset", "str", "bytes", "bytearray", "int", "float",
     "bool", "complex", "slice", "range",
@@ -170,6 +196,19 @@ class F2BSocket:
             return []
         return [str(a) for a in result] if isinstance(result, (list, tuple, set, frozenset)) else []
 
+    def cloudflare_unban(self, jail: str, actions: list[str]) -> dict[str, str]:
+        """For each of the jail's Cloudflare actions, how it lifts a ban (see cloudflare_unban_state)."""
+        out = {}
+        for name in actions:
+            if "cloudflare" not in name.lower():
+                continue
+            try:
+                command = self.send("get", jail, "action", name, "actionunban")
+            except F2BError:
+                command = None
+            out[name] = cloudflare_unban_state(command if isinstance(command, str) else None)
+        return out
+
     def bantime(self, jail: str) -> int | None:
         try:
             return int(self.send("get", jail, "bantime"))
@@ -231,7 +270,9 @@ class F2BSocket:
             for name in self.jails():
                 st = self.jail_status(name)
                 bt = self.bantime(name)
-                jails.append({"name": name, "bantime": bt, "actions": self.actions(name),
+                actions = self.actions(name)
+                jails.append({"name": name, "bantime": bt, "actions": actions,
+                              "cloudflare_unban": self.cloudflare_unban(name, actions),
                               **{k: v for k, v in st.items() if k != "banned"}})
                 bans.extend(self.bans_with_time(name, bt))
         except F2BError as exc:

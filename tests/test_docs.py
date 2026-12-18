@@ -98,34 +98,44 @@ def test_guide_jails_load(tmp_path):
     for jail_name, retries, ban in (("npm-auth", 5, "1d"), ("npm-scan", 1, "1w")):
         assert f"['set', '{jail_name}', 'maxretry', {retries}]" in out.stdout
         assert f"['set', '{jail_name}', 'bantime', '{ban}']" in out.stdout
-        assert f"['chain', 'DOCKER-USER']" in out.stdout
+        assert "['chain', 'DOCKER-USER']" in out.stdout
 
 
-def _unban_off_command(target_dir: Path) -> str:
-    """The guide's command that blanks cloudflare-token's unban, aimed at target_dir."""
-    m = re.search(r"docker exec fail2ban sh -c '(printf [^']*cloudflare-token\.local)'", GUIDE)
-    assert m, "the guide lost its command for switching off cloudflare-token's unban"
-    cmd = m.group(1)
-    assert "/config/fail2ban/action.d/" in cmd
-    return cmd.replace("/config/fail2ban/action.d/", f"{target_dir}/")
+
+def guide_unban_fix() -> str:
+    """The guide's dashboard-unban.local, as the heredoc in the guide writes it (list indent removed)."""
+    m = re.search(r"^( *)docker exec -i fail2ban sh -c '[^']*cloudflare-token\.d/dashboard-unban\.local' <<'EOF'\n"
+                  r"(.*?)\n\1EOF$", GUIDE, re.S | re.M)
+    assert m, "the guide lost its dashboard-unban.local heredoc"
+    indent = m.group(1)
+    lines = m.group(2).split("\n")
+    assert all(line.startswith(indent) or not line for line in lines)
+    return "\n".join(line[len(indent):] for line in lines) + "\n"
 
 
-def test_guide_unban_off_command_writes_the_override(tmp_path):
-    subprocess.run(["sh", "-c", _unban_off_command(tmp_path)], check=True)
-    assert (tmp_path / "cloudflare-token.local").read_text() == "[Definition]\nactionunban =\n"
+def test_guide_unban_fix_keeps_the_token_file():
+    fix = guide_unban_fix()
+    assert fix.startswith("[Definition]\n") and "[Init]" not in fix  # never touches cftoken/cfzone
+    assert "cloudflare-token.local'" not in GUIDE.replace("cloudflare-token.d/dashboard-unban.local'", "")
+    assert " ;" not in fix  # fail2ban reads " ;" as the start of a comment
 
 
 @needs_f2b
-def test_guide_unban_off_command_blanks_the_unban(tmp_path):
+def test_guide_unban_fix_loads(tmp_path):
     conf = tmp_path / "conf"
     subprocess.run(["cp", "-r", str(Path(F2B_SRC, "config")), str(conf)], check=True)
-    subprocess.run(["sh", "-c", _unban_off_command(conf / "action.d")], check=True)
+    (conf / "action.d" / "cloudflare-token.local").write_text("[Init]\ncftoken = t0ken\ncfzone = z0ne\n")
+    (conf / "action.d" / "cloudflare-token.d").mkdir()
+    (conf / "action.d" / "cloudflare-token.d" / "dashboard-unban.local").write_text(guide_unban_fix())
     log = tmp_path / "x.log"
     log.write_text("")
     (conf / "jail.local").write_text(
         "[sshd]\nenabled = false\n\n[npm-401]\nenabled = true\nfilter = sshd\n"
-        f"logpath = {log}\naction = %(action_)s\n         cloudflare-token[cftoken=\"t\"]\n")
+        f"logpath = {log}\naction = %(action_)s\n         cloudflare-token\n")
     out = _f2b("fail2ban-client", "-c", str(conf), "-d")
     assert out.returncode == 0 and "ERROR" not in out.stdout + out.stderr, out.stdout + out.stderr
     line = next(l for l in out.stdout.splitlines() if "'action', 'cloudflare-token'" in l)
-    assert "['actionunban', '']" in line and "['actionban', 'curl" in line
+    assert "['actionflush', 'true']" in line
+    unban = re.search(r"\['actionunban', '(.*?)'\], \[", line).group(1)
+    assert "curl -s -G" in unban and "Bearer t0ken" in unban and "zones/z0ne/" in unban
+    assert "notes=Fail2Ban npm-401" in unban and "python3 -c" in unban

@@ -104,7 +104,14 @@ function body(d) {
   out.push(jailsSection(d));
   if (d.can_control && d.jails_available?.length) out.push(banControl(d));
   if (d.edge?.enabled) out.push(edgeSection(d));
-  else if (d.active && d.edge?.f2b_action_jails?.length) out.push(h('div', { class: 'callout' }, `fail2ban's own Cloudflare action in ${d.edge.f2b_action_jails.join(', ')} copies this ban to Cloudflare, so requests through Cloudflare's proxy are stopped there.`));
+  else if (d.active && d.edge?.f2b_action_jails?.length) {
+    const unban = {
+      fixed: ' Unbanning removes it there too.',
+      off: ' Its unban is switched off, so unbanning leaves the rule at Cloudflare.',
+      unfiltered: " Its unban is fail2ban 1.1.0's, which can delete the wrong rule at Cloudflare: see the setup guide.",
+    }[d.edge.f2b_action_unban] || '';
+    out.push(h('div', { class: 'callout' }, `fail2ban's own Cloudflare action in ${d.edge.f2b_action_jails.join(', ')} copies this ban to Cloudflare, so requests through Cloudflare's proxy are stopped there.${unban}`));
+  }
   else if (d.active && d.edge?.cloudflare_events) out.push(h('div', { class: 'callout' }, "This ban is in your server's firewall only. Requests that come through Cloudflare's proxy arrive from Cloudflare's addresses, so they still reach your server. Set CF_BLOCK=auto to block banned IPs at Cloudflare too."));
   out.push(sect('ACTIVITY', h('div', { class: 'act-chart', ref: null }, ((host) => { setTimeout(() => miniActivity(host, d.activity)); return host; })(h('div', { class: 'act-host' }))),
     h('div', { class: 'legend inline' }, h('span', null, h('i', { style: { background: C.ban } }), 'bans'), h('span', null, h('i', { style: { background: C.fail } }), 'failures'))));
