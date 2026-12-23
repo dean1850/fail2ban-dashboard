@@ -78,6 +78,7 @@ body.paused *, body.paused *::before, body.paused *::after { animation-play-stat
 .btn.sm { padding: 3px 9px; font-size: 12px; } .btn.wide { width: 100%; padding: 11px; }
 .btn.icon { width: 32px; height: 32px; padding: 0; font-size: 17px; }
 .btn.icon.sm { width: 26px; height: 26px; font-size: 14px; margin-left: 8px; }
+.ico { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; background: rgba(0, 0, 0, .25); }
 .seg button { background: none; border: 0; padding: 6px 11px; cursor: pointer; font: 600 13px var(--f-ui); letter-spacing: .08em; color: var(--muted); transition: all .2s; white-space: nowrap; }
 .seg button + button { border-left: 1px solid var(--line); }

@@ -585,9 +585,10 @@ The dashboard reads Cloudflare's firewall events and adds and removes block rule
 
 1. In Cloudflare: profile icon › **Profile › API Tokens › Create Token › Create Custom Token** (**Get started**).
 2. **Token name:** `fail2ban-dashboard`.
-3. **Permissions**, two lines (use **+ Add more** for the second):
+3. **Permissions**, three lines (use **+ Add more** for the next one):
    - **Zone** · **Analytics** · **Read**
    - **Zone** · **Firewall Services** · **Edit**
+   - **Zone** · **Zone WAF** · **Read**
 4. **Zone Resources:** **Include** · **Specific zone** · `example.com`. (Or **All zones** if you'll list several domains.)
 5. **Continue to summary › Create Token**, and copy the token into your notes.
 

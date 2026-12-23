@@ -252,6 +252,41 @@ def test_cloudflare_rules():
     assert "Zone WAF › Read" in rules.custom_error and rules.error is None and len(rules.rules) == 2
 
 
+def test_cloudflare_token_with_one_of_the_two_permissions(caplog):
+    caplog.set_level("INFO")
+    api, news = MemoryAccessRules(), []
+    listed, mine = api.list_rules, [{"id": "c1", "action": "block", "description": "Old scanners", "expression": "x"}]
+
+    def refuse(*_):
+        raise CloudflareAPIError("Authentication error", 403, (10000,))
+
+    def offline(*_):
+        raise CloudflareAPIError("Cannot reach Cloudflare: timed out")
+    api.list_rules, api.custom_rules = refuse, refuse
+    rules = CloudflareRules(api, [("zones", "z1")], dict, lambda: True, notify=news.append)
+    rules.refresh(), rules.refresh()
+    assert "Firewall Services › Edit" in rules.error and "Zone WAF › Read" in rules.custom_error
+    assert caplog.text.count("Cannot list") == 2 and len(news) == 1  # each said once
+
+    api.custom_rules = lambda zone: mine  # Zone WAF was added, Firewall Services wasn't
+    rules.refresh()
+    assert "Firewall Services › Edit" in rules.error and "WAF" not in rules.error and rules.checked is None
+    assert [r["name"] for r in rules.custom] == ["Old scanners"] and rules.custom_error is None
+    assert "custom rules: 1 listed" in caplog.text and len(news) == 2
+
+    api.list_rules, api.custom_rules = offline, refuse  # no connection says nothing about permissions
+    rules.refresh()
+    assert rules.error.startswith("Cannot reach") and rules.custom and rules.custom_error is None
+
+    api.list_rules, api.custom_rules = listed, lambda zone: mine
+    rules.refresh()
+    assert rules.error is None and rules.checked and "IP access rules: 0 listed" in caplog.text
+
+    account = CloudflareRules(api, [("accounts", "a1")], dict, lambda: True)
+    account.refresh()
+    assert account.checked and account.custom_checked is None  # custom rules belong to a domain
+
+
 def test_cloudflare_token_without_the_permission(monkeypatch, caplog):
     caplog.set_level("INFO")
     monkeypatch.setattr(cf_rules, "SETTLE_SECONDS", 0)

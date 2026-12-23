@@ -187,7 +187,9 @@ The dashboard fetches up to the last 24 hours on first start (as far back as you
 
 The same token fills **THREATS › CLOUDFLARE** with every IP access rule and custom rule in those zones. A rule marked **LEFTOVER** was made for a ban that has since ended; **REMOVE** (with a login) deletes it. This works with `CF_BLOCK` off.
 
-If your token can only read Analytics, the events still work, but that list says the token isn't allowed to read the rules. Edit the token in Cloudflare (**My Profile › API Tokens**) and add the missing permissions. The token's value stays the same, so nothing changes in `.env`, and the dashboard notices within 5 minutes.
+If a permission is missing, everything else still works, and that list names the one to add. Edit the token in Cloudflare (**My Profile › API Tokens**). Its value stays the same, so nothing changes in `.env`, and the dashboard notices within 5 minutes. When nothing is missing, the token's summary in Cloudflare lists `Analytics: Read`, `Firewall Services: Edit` and `Zone WAF: Read` for your domain.
+
+If fail2ban has a Cloudflare token of its own, that is a different one. The permissions have to be on the token in `CF_API_TOKEN`.
 
 ### CrowdSec
 
@@ -502,7 +504,7 @@ docker compose exec fail2ban-dashboard ls -l /logs /var/run/fail2ban /npm-logs
 | Warning: no GeoIP database is loaded | The container can't reach `download.db-ip.com`. Allow outbound HTTPS, or use your own `.mmdb` files |
 | NPM light amber: `No access logs in /npm-logs` | `NPM_LOG_DIR` should be NPM's `logs` folder, the one with `proxy-host-*_access.log` files |
 | CF light amber | The tooltip shows Cloudflare's error. Usually the token lacks **Zone › Analytics › Read** for that zone, or a zone ID is wrong |
-| THREATS › CLOUDFLARE, or the log, says the token `isn't allowed to read them` | The token can read events but not rules. Add **Zone › Firewall Services › Edit** to it, see [Cloudflare firewall events](#cloudflare-firewall-events). No restart needed |
+| THREATS › CLOUDFLARE, or the log, says the token `isn't allowed to read them` | The token in `CF_API_TOKEN` can read events but not these rules. Add the permission it names to that token, not to fail2ban's own, see [Cloudflare firewall events](#cloudflare-firewall-events). No restart needed |
 | CROWDSEC light amber: `the address in CROWDSEC_URL isn't CrowdSec's` | It points at a CrowdSec web UI or another site. Set `CROWDSEC_URL=http://crowdsec:8080`, or remove the line |
 | CROWDSEC light amber: `can't find "crowdsec"` | CrowdSec isn't running, or the dashboard isn't on its Docker network: step 4 under [CrowdSec](#crowdsec) |
 | CROWDSEC light amber: `no answer from …` | Nothing listens at that address. CrowdSec's port is often open to the Docker host only, so use `http://crowdsec:8080` over its Docker network |

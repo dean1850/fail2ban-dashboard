@@ -20,7 +20,7 @@ REFRESH_SECONDS = 300
 SETTLE_SECONDS = 6  # after a ban or unban, give fail2ban's own Cloudflare action time to finish
 LEFTOVER_AFTER = 300  # a rule this old whose ban isn't in force was left behind
 CUSTOM_PERMISSION = "Zone › Zone WAF › Read"
-RULES_PERMISSION = {"zones": f"Zone › Firewall Services › Edit (and {CUSTOM_PERMISSION} for your custom rules)",
+RULES_PERMISSION = {"zones": "Zone › Firewall Services › Edit",
                     "accounts": "Account › Account Firewall Access Rules › Edit"}
 
 
@@ -47,6 +47,7 @@ class CloudflareRules:
         self.checked: float | None = None
         self.error: str | None = None
         self.refused = False  # the token lacks the permission
+        self.custom_checked: float | None = None
         self.custom_error: str | None = None
         self._names: dict[str, str] = {}
         self._lock = threading.RLock()
@@ -95,39 +96,54 @@ class CloudflareRules:
             self.notify({"cf_rules": 1})
 
     def _shown(self) -> tuple:
-        return {r["id"] for r in self.rules}, self.error, self.custom_error, self.checked is None
+        return ({r["id"] for r in self.rules}, {r["id"] for r in self.custom}, self.error, self.custom_error,
+                self.checked is None, self.custom_checked is None)
 
     def _read(self) -> None:
+        """Each list has a permission of its own, so being refused one doesn't stop the other."""
         with self._lock:
-            rules: dict[str, dict] = {}
+            self._read_rules()
+            if not self.error or self.refused:  # otherwise Cloudflare can't be reached at all
+                self._read_custom()
+
+    def _read_rules(self) -> None:
+        rules: dict[str, dict] = {}
+        try:
+            for scope in self.scopes:
+                for raw in self.api.list_rules(scope):
+                    # account-wide rules are listed under every zone
+                    rules.setdefault(str(raw.get("id")), self._shape(raw, scope))
+        except CloudflareAPIError as exc:
+            error = explain(exc, RULES_PERMISSION[scope[0]])
+            if error != self.error:
+                log.warning("Cannot list Cloudflare's IP access rules: %s", error)
+            self.error, self.refused = error, exc.auth
+            return
+        if self.error or self.checked is None:
+            log.info("Cloudflare's IP access rules: %d listed", len(rules))
+        self.error, self.refused = None, False
+        self.rules = sorted(rules.values(), key=lambda r: r["created"] or 0, reverse=True)
+        self.checked = time.time()
+
+    def _read_custom(self) -> None:
+        zones = [ident for kind, ident in self.scopes if kind == "zones"]
+        if not zones:
+            return
+        custom, error = [], None
+        for zone in zones:
             try:
-                for scope in self.scopes:
-                    for raw in self.api.list_rules(scope):
-                        # account-wide rules are listed under every zone
-                        rules.setdefault(str(raw.get("id")), self._shape(raw, scope))
+                for r in self.api.custom_rules(zone):
+                    custom.append({"id": r.get("id"), "zone": self._zone_name(zone), "action": r.get("action"),
+                                   "name": r.get("description") or "Unnamed rule", "expression": r.get("expression"),
+                                   "enabled": r.get("enabled", True) is not False})
             except CloudflareAPIError as exc:
-                error = explain(exc, RULES_PERMISSION[scope[0]])
-                if error != self.error:
-                    log.warning("Cannot list Cloudflare's IP access rules: %s", error)
-                self.error, self.refused = error, exc.auth
-                return
-            if self.error or self.checked is None:
-                log.info("Cloudflare's IP access rules: %d listed", len(rules))
-            self.error, self.refused = None, False
-            custom, self.custom_error = [], None
-            for kind, ident in self.scopes:
-                if kind != "zones":
-                    continue
-                try:
-                    for r in self.api.custom_rules(ident):
-                        custom.append({"id": r.get("id"), "zone": self._zone_name(ident), "action": r.get("action"),
-                                       "name": r.get("description") or "Unnamed rule", "expression": r.get("expression"),
-                                       "enabled": r.get("enabled", True) is not False})
-                except CloudflareAPIError as exc:
-                    self.custom_error = explain(exc, CUSTOM_PERMISSION)
-            self.rules = sorted(rules.values(), key=lambda r: r["created"] or 0, reverse=True)
-            self.custom = custom
-            self.checked = time.time()
+                said = str(exc)[:150]
+                error = f"the token in CF_API_TOKEN also needs {CUSTOM_PERMISSION} ({said})" if exc.auth else said
+        if error and error != self.custom_error:
+            log.warning("Cannot list Cloudflare's custom rules: %s", error)
+        elif not error and (self.custom_error or self.custom_checked is None):
+            log.info("Cloudflare's custom rules: %d listed", len(custom))
+        self.custom, self.custom_error, self.custom_checked = custom, error, time.time()
 
     def _shape(self, raw: dict, scope: tuple[str, str]) -> dict:
         conf = raw.get("configuration") or {}

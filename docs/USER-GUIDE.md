@@ -208,13 +208,13 @@ Filters (they combine):
 
 Click a column heading to sort by it, and again to reverse the order. The list loads 100 rows at a time; **LOAD MORE** fetches the next 100. Click a row to open its IP card.
 
-**⭳ CSV** downloads the current view, filters and all, as a spreadsheet file (up to 1,000 rows).
+**CSV** downloads the current view, filters and all, as a spreadsheet file (up to 1,000 rows).
 
 The filters are part of the page's URL, so a filtered view can be bookmarked or shared, for example `#threats?status=active&type=Brute+force`.
 
 ## Analytics
 
-The **ANALYTICS** tab sums up the time range in charts, in four sections: **OVERVIEW**, **ATTACKERS**, **CROWDSEC** and **REQUESTS**. **⭳ EXPORT ALL (CSV)** saves everything from all of them in one spreadsheet file, with complete lists rather than just the top entries. Hover over any chart for exact numbers, and click an IP in the tables to open its card.
+The **ANALYTICS** tab sums up the time range in charts, in four sections: **OVERVIEW**, **ATTACKERS**, **CROWDSEC** and **REQUESTS**. **EXPORT ALL (CSV)** saves everything from all of them in one spreadsheet file, with complete lists rather than just the top entries. Hover over any chart for exact numbers, and click an IP in the tables to open its card.
 
 ![The OVERVIEW section: totals and activity over time](images/analytics.webp)
 

@@ -272,7 +272,7 @@ class Queries:
             i["cc"], i["country"] = g.get("cc"), g.get("country")
         return {"enabled": r.enabled, "checked": r.checked, "error": r.error, "items": items,
                 "leftovers": sum(i["leftover"] for i in items), "zones": len(r.scopes),
-                "custom": r.custom, "custom_error": r.custom_error}
+                "custom": r.custom, "custom_checked": r.custom_checked, "custom_error": r.custom_error}
 
     # ── /api/ip/{ip}/report ──────────────────────────────────
     def abuse_report(self, ip: str) -> dict | None:

@@ -316,10 +316,10 @@ Cloudflare's IP access rules and custom rules.
      "banned": false, "leftover": true, "removable": true, "cc": "US", "country": "United States"}
   ],
   "custom": [{"id": "…", "zone": "example.com", "name": "…", "action": "block", "expression": "…", "enabled": true}],
-  "custom_error": null
+  "custom_checked": 1797499000, "custom_error": null
 }
 ```
-`made_by` is `fail2ban`, `dashboard` or `you`. `error` and `custom_error` say why a list can't be read, for example because the token lacks a permission.
+`made_by` is `fail2ban`, `dashboard` or `you`. The two lists are read separately, because each needs a permission of its own: `error` and `custom_error` say why one can't be read, and `checked` and `custom_checked` are `null` until it has been asked for.
 
 ## `GET /api/analytics?range=30d`
 ```json
