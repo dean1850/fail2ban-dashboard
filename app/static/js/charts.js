@@ -87,8 +87,8 @@ export function timeline(host, rows, series, { bucket = 3600, title } = {}) {
       const max = Math.max(1, d3.max(rows, (r) => r[s.key] || 0));
       const y = d3.scaleLinear([0, max], [top + ph, top + 14]).nice(3);
       const g = svg.append('g');
-      g.selectAll('.gl').data(y.ticks(3)).join('line').attr('x1', M.l).attr('x2', W - M.r).attr('y1', y).attr('y2', y).attr('stroke', C.grid).attr('stroke-dasharray', '2 4');
-      g.selectAll('.yt').data(y.ticks(3)).join('text').attr('x', M.l - 8).attr('y', (d) => y(d) + 3).attr('text-anchor', 'end').attr('class', 'ax').text((d) => d3.format('~s')(d));
+      g.selectAll('.gl').data(y.ticks(3).filter(Number.isInteger)).join('line').attr('x1', M.l).attr('x2', W - M.r).attr('y1', y).attr('y2', y).attr('stroke', C.grid).attr('stroke-dasharray', '2 4');
+      g.selectAll('.yt').data(y.ticks(3).filter(Number.isInteger)).join('text').attr('x', M.l - 8).attr('y', (d) => y(d) + 3).attr('text-anchor', 'end').attr('class', 'ax').text((d) => d3.format('~s')(d));
       g.append('text').attr('x', M.l).attr('y', top + 8).attr('class', 'ser-lab').attr('fill', s.color).text('● ' + s.label.toUpperCase() + '  ' + fmtNum(d3.sum(rows, (r) => r[s.key] || 0)));
       g.append('line').attr('x1', M.l).attr('x2', W - M.r).attr('y1', top + ph).attr('y2', top + ph).attr('stroke', C.axis).attr('stroke-opacity', .35);
       if (s.type === 'bar') {

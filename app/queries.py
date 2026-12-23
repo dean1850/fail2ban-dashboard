@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import threading
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from . import report
 from .cf_ranges import is_cloudflare
-from .classify import Classifier, cf_attack_type
+from .classify import Classifier, cf_attack_type, is_crowdsec_jail
 from .db import Database
 from .geoip import is_public
 
@@ -84,7 +86,7 @@ class Queries:
         if span is None:
             first = self.db.one(
                 "SELECT MIN(t) AS t FROM (SELECT MIN(ts) AS t FROM events UNION ALL SELECT MIN(ts) FROM failures "
-                "UNION ALL SELECT MIN(ts) FROM cf_events)")
+                "UNION ALL SELECT MIN(ts) FROM cf_events UNION ALL SELECT MIN(ts) FROM cs_alerts)")
             since = 0.0
             span_all = now - (first["t"] or now - 86400)
             return now, since, max(span_all, 3600)
@@ -139,6 +141,173 @@ class Queries:
         if f.services or f.attack_types:
             jails = self.classify.jails_matching(jails, f.services or None, f.attack_types or None)
         return jails
+
+    # ── CrowdSec ─────────────────────────────────────────────
+    def scenario_types(self) -> dict[str, str]:
+        """IP -> attack type of its latest CrowdSec alert that led to a ban."""
+        return self._cached("scenario_types", lambda: {r["ip"]: r["attack_type"] for r in self.db.query(
+            "SELECT ip, attack_type, MAX(ts) FROM cs_alerts WHERE ip IS NOT NULL AND until IS NOT NULL GROUP BY ip")})
+
+    def _alert_item(self, r: dict, now: float) -> dict:
+        item = {k: r.get(k) for k in ("ip", "ts", "scope", "value", "scenario", "attack_type", "message", "events",
+                                      "target", "origin", "until")}
+        state = "simulated" if r["simulated"] else "recorded" if r["until"] is None else \
+            "active" if r["until"] > now else "ended"
+        return {"id": r["id"], **item, "state": state, "requests": json.loads(r["requests"] or "[]"),
+                "cc": r.get("cc"), "country": r.get("country")}
+
+    ALERT_STATES = {"active": "a.simulated = 0 AND a.until > :now", "ended": "a.simulated = 0 AND a.until <= :now",
+                    "recorded": "(a.until IS NULL OR a.simulated = 1)"}
+
+    def alerts(self, rng: str, q: str = "", scenario: str = "", state: str = "all", country: str = "",
+               limit: int = 100, offset: int = 0) -> dict:
+        now, since, _ = self.window(rng)
+        params = {"since": since, "now": now, "limit": max(1, min(int(limit), 1000)), "offset": max(0, int(offset))}
+        where = {"range": "(a.ts >= :since OR a.until > :now)"}
+        if q.strip():
+            params["q"] = f"%{q.strip().lower()[:100]}%"
+            where["q"] = ("LOWER(COALESCE(a.value, '') || ' ' || a.scenario || ' ' || COALESCE(a.target, '') || ' ' || "
+                          "COALESCE(i.country, '') || ' ' || COALESCE(i.as_org, '') || ' ' || COALESCE(i.rdns, '')) LIKE :q")
+        if scenario:
+            params["scenario"] = scenario
+            where["scenario"] = "a.scenario = :scenario"
+        if state in self.ALERT_STATES:
+            where["state"] = self.ALERT_STATES[state]
+        countries = sorted(_csv(country))
+        if countries:
+            params.update({f"c{i}": c for i, c in enumerate(countries)})
+            where["country"] = f"COALESCE(i.cc, '--') IN ({', '.join(f':c{i}' for i in range(len(countries)))})"
+
+        def source(skip=None):
+            return ("FROM cs_alerts a LEFT JOIN ips i ON i.ip = a.ip WHERE "
+                    + " AND ".join(v for k, v in where.items() if k != skip))
+        return {
+            "range": rng, "since": int(since), "total": self._count(f"SELECT COUNT(*) {source()}", params),
+            "items": [self._alert_item(dict(r), now) for r in self.db.query(
+                f"SELECT a.*, i.cc, i.country {source()} ORDER BY a.ts DESC, a.id DESC LIMIT :limit OFFSET :offset", params)],
+            "facets": {
+                "scenarios": [dict(r) for r in self.db.query(
+                    f"SELECT a.scenario AS name, COUNT(*) AS count {source('scenario')} GROUP BY a.scenario "
+                    "ORDER BY count DESC", params)],
+                "countries": [dict(r) for r in self.db.query(
+                    f"SELECT COALESCE(i.cc, '--') AS cc, COALESCE(i.country, 'Unknown') AS country, COUNT(*) AS count "
+                    f"{source('country')} GROUP BY 1 ORDER BY count DESC", params)],
+            },
+        }
+
+    def ban_options(self) -> list[dict]:
+        """Jails for the BAN button, best first: one that also blocks at Cloudflare and whose bans end."""
+        edge = self.rt.edge
+        out = []
+        for j in (self.rt.snapshot or {}).get("jails", []):
+            unban = j.get("cloudflare_unban") or {}
+            copied = edge.enabled and edge.policy == "auto" and (not edge.jails or j["name"] in edge.jails)
+            own = any("cloudflare" in str(a).lower() for a in j.get("actions") or [])
+            out.append({"jail": j["name"], "bantime": j.get("bantime"), "cloudflare": bool(own or copied),
+                        # an action whose unban is broken or off would leave the rule behind
+                        "clean": not {"off", "unfiltered"} & set(unban.values())})
+        out.sort(key=lambda o: (not o["cloudflare"], not o["clean"], (o["bantime"] or 0) < 0,
+                                is_crowdsec_jail(o["jail"]), -(o["bantime"] or 0), o["jail"]))
+        return [{k: v for k, v in o.items() if k != "clean"} for o in out]
+
+    @staticmethod
+    def forever_option(options: list[dict]) -> dict | None:
+        """The jail for a permanent ban: Cloudflare first, then one whose own bans never end."""
+        return min(options, key=lambda o: (not o["cloudflare"], (o["bantime"] or 0) >= 0), default=None)
+
+    def ip_crowdsec(self, ip: str) -> dict | None:
+        cs = self.rt.crowdsec
+        if not cs.enabled:
+            return None
+        now = time.time()
+        rows = [self._alert_item(dict(r), now) for r in self.db.query(
+            "SELECT * FROM cs_alerts WHERE ip = ? ORDER BY ts DESC LIMIT 20", (ip,))]
+        listing = cs.listing(ip)
+        active = [r for r in rows if r["state"] == "active"]
+        addr = ipaddress.ip_address(ip)
+        allowed = []
+        for a in cs.allowlists:
+            for i in a["items"]:
+                try:
+                    net = ipaddress.ip_network(str(i["value"]), strict=False)
+                except ValueError:
+                    continue
+                if net.version == addr.version and addr in net:
+                    allowed.append(a["name"])
+                    break
+        return {"alerts": rows, "total": self._count("SELECT COUNT(*) FROM cs_alerts WHERE ip = ?", (ip,)),
+                "active_until": max((r["until"] for r in active), default=None), "listing": listing,
+                "stopped": self._count("SELECT SUM(n) FROM cs_stopped WHERE ip = ?", (ip,)), "allowlists": allowed}
+
+    def _crowdsec_analytics(self, since: float, full: bool = False) -> dict | None:
+        cs = self.rt.crowdsec
+        if not cs.enabled:
+            return None
+
+        def rows(sql):
+            return [dict(r) for r in self.db.query(sql + f" LIMIT {-1 if full else 15}", (since,))]
+        reasons = Counter(i["reason"] or "unknown" for i in cs.listed.values())
+        return {
+            "engine": cs.engine, "metrics_error": cs.metrics_error, "active": cs.active_count(),
+            "listed": len(cs.listed) + len(cs.listed_ranges), "allowlists": cs.allowlists,
+            "alerts": self._count("SELECT COUNT(*) FROM cs_alerts WHERE ts >= ?", (since,)),
+            "stopped": self._count("SELECT SUM(n) FROM cs_stopped WHERE ts >= ?", (since,)),
+            "scenarios": rows("SELECT scenario AS name, COUNT(*) AS count, COUNT(DISTINCT value) AS ips FROM cs_alerts "
+                              "WHERE ts >= ? GROUP BY scenario ORDER BY count DESC"),
+            "targets": rows("SELECT target AS name, COUNT(*) AS count, COUNT(DISTINCT value) AS ips FROM cs_alerts "
+                            "WHERE ts >= ? AND target IS NOT NULL GROUP BY target ORDER BY count DESC"),
+            "stopped_ips": rows("SELECT s.ip, i.cc, i.country, i.as_org, SUM(s.n) AS count, MAX(s.ts) AS last_seen "
+                                "FROM cs_stopped s LEFT JOIN ips i ON i.ip = s.ip WHERE s.ts >= ? "
+                                "GROUP BY s.ip ORDER BY count DESC"),
+            "list_reasons": [{"name": k, "count": n} for k, n in reasons.most_common(None if full else 10)],
+        }
+
+    # ── /api/cf-rules ────────────────────────────────────────
+    def cf_rules(self) -> dict:
+        r = self.rt.cf_rules
+        items = r.items()
+        geo = self.geo_rows([i["ip"] for i in items if i["ip"]])
+        for i in items:
+            g = geo.get(i["ip"]) or {}
+            i["cc"], i["country"] = g.get("cc"), g.get("country")
+        return {"enabled": r.enabled, "checked": r.checked, "error": r.error, "items": items,
+                "leftovers": sum(i["leftover"] for i in items), "zones": len(r.scopes),
+                "custom": r.custom, "custom_error": r.custom_error}
+
+    # ── /api/ip/{ip}/report ──────────────────────────────────
+    def abuse_report(self, ip: str) -> dict | None:
+        """The last 7 days of one IP as an AbuseIPDB comment."""
+        since = time.time() - 7 * 86400
+        requests = [dict(r) for r in self.db.query(
+            "SELECT ts, method, path, status, ua FROM http_requests WHERE ip = ? AND ts >= ? ORDER BY ts DESC LIMIT 200",
+            (ip, since))]
+        alerts = self.db.query("SELECT * FROM cs_alerts WHERE ip = ? AND ts >= ? ORDER BY ts DESC", (ip, since))
+        if not requests:
+            for a in alerts:
+                requests += [r for r in json.loads(a["requests"] or "[]") if r.get("ts")]
+        events = self.db.query("SELECT ts, jail, action FROM events WHERE ip = ? AND ts >= ?", (ip, since))
+        fails = self.db.query("SELECT ts, jail FROM failures WHERE ip = ? AND ts >= ?", (ip, since))
+        edge = self.db.query("SELECT ts, method, path, action AS status, ua, source FROM cf_events "
+                             "WHERE ip = ? AND ts >= ? ORDER BY ts DESC LIMIT 100", (ip, since))
+        requests += [dict(r) for r in edge]
+        if not (requests or events or fails or alerts):
+            return None
+        types, services = Counter(a["attack_type"] for a in alerts), set()
+        for jail in {r["jail"] for r in [*events, *fails]}:
+            svc, atk = self.classify(jail)
+            services.add(svc)
+            if not (is_crowdsec_jail(jail) and types):
+                types[atk] += 1
+        types.update(cf_attack_type(r["source"]) for r in edge)
+        kinds = [t for t, _ in types.most_common() if t not in ("Other", "Edge block")]
+        hosts = {r["h"] for r in self.db.query(
+            "SELECT DISTINCT host AS h FROM http_requests UNION SELECT DISTINCT host FROM cf_events "
+            "UNION SELECT DISTINCT target FROM cs_alerts")} | set(self.rt.cf_rules.zone_names())
+        attacks = [r["ts"] for r in [*requests, *fails, *alerts] if r["ts"]]
+        return report.build(
+            ip, kinds, sorted(services), list(dict.fromkeys(a["scenario"].split("/")[-1] for a in alerts)), requests,
+            attacks or [r["ts"] for r in events], sum(r["action"] == "Ban" for r in events), len(fails),
+            report.own_names(hosts), self.settings.ignore_ips)
 
     # ── IP aggregation (map, list, analytics) ────────────────
     def aggregate(self, rng: str) -> list[dict]:
@@ -197,6 +366,8 @@ class Queries:
                     seen(it, b["since"], b["since"])
 
         edge = self.rt.edge.blocked_ips() if self.rt.edge.enabled else set()
+        edge |= self.rt.cf_rules.blocked_ips()
+        caught = self.scenario_types()
         geo = self.geo_rows(agg.keys())
         out = []
         for ip, it in agg.items():
@@ -206,7 +377,7 @@ class Queries:
             for jail in it["jails"]:
                 svc, atk = self.classify(jail)
                 services.add(svc)
-                attacks.add(atk)
+                attacks.add(caught.get(ip, atk) if is_crowdsec_jail(jail) else atk)
             if it["cf_events"]:
                 services.add("Cloudflare edge")
             if it["ban_events"] or bans:
@@ -227,6 +398,7 @@ class Queries:
                 ban_end=None if permanent or not ends else max(ends), permanent=permanent,
                 jails=sorted(it["jails"]), services=sorted(services), attack_types=sorted(attacks),
                 is_cloudflare=is_cloudflare(ip), edge_blocked=ip in edge,
+                listed=self.rt.crowdsec.listing(ip) is not None,
             )
             del it["ban_events"]
             it["_search"] = " ".join(str(x).lower() for x in (
@@ -278,6 +450,8 @@ class Queries:
                 "bans": self._count("SELECT COUNT(*) FROM events WHERE action = 'Ban' AND ts >= ? AND ts < ?", (lo, hi)),
                 "failures": self._count("SELECT COUNT(*) FROM failures WHERE ts >= ? AND ts < ?", (lo, hi)),
                 "cf_events": self._count("SELECT COUNT(*) FROM cf_events WHERE ts >= ? AND ts < ?", (lo, hi)),
+                "cs_alerts": self._count("SELECT COUNT(*) FROM cs_alerts WHERE ts >= ? AND ts < ?", (lo, hi)),
+                "cs_stopped": self._count("SELECT SUM(n) FROM cs_stopped WHERE ts >= ? AND ts < ?", (lo, hi)),
                 "unique_ips": self._count(
                     """SELECT COUNT(*) FROM (SELECT ip FROM events WHERE ts >= ? AND ts < ?
                        UNION SELECT ip FROM failures WHERE ts >= ? AND ts < ?
@@ -306,16 +480,23 @@ class Queries:
             "repeat_offenders": repeat,
             "escalations": escalations,
             "cf_events": cur["cf_events"], "cf_events_prev": prev["cf_events"] if prev else None,
+            "cs_alerts": cur["cs_alerts"], "cs_alerts_prev": prev["cs_alerts"] if prev else None,
+            "cs_stopped": cur["cs_stopped"], "cs_stopped_prev": prev["cs_stopped"] if prev else None,
+            "cs_listed": len(self.rt.crowdsec.listed) + len(self.rt.crowdsec.listed_ranges),
+            "cf_rules": len(self.rt.cf_rules.rules) if self.rt.cf_rules.checked else None,
         }
 
         n = 24
         start = since if RANGES[rng] else now - span
         bucket = max(60.0, span / n)
-        spark = {"bucket": int(bucket), "start": int(start), "bans": [0] * n, "failures": [0] * n, "cf_events": [0] * n}
+        spark = {"bucket": int(bucket), "start": int(start), "bans": [0] * n, "failures": [0] * n, "cf_events": [0] * n,
+                 "cs_alerts": [0] * n, "cs_stopped": [0] * n}
         for key, sql in (
             ("bans", "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, COUNT(*) AS n FROM events WHERE action = 'Ban' AND ts >= ? GROUP BY b"),
             ("failures", "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, COUNT(*) AS n FROM failures WHERE ts >= ? GROUP BY b"),
             ("cf_events", "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, COUNT(*) AS n FROM cf_events WHERE ts >= ? GROUP BY b"),
+            ("cs_alerts", "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, COUNT(*) AS n FROM cs_alerts WHERE ts >= ? GROUP BY b"),
+            ("cs_stopped", "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, SUM(n) AS n FROM cs_stopped WHERE ts >= ? GROUP BY b"),
         ):
             for r in self.db.query(sql, (start, bucket, start)):
                 if 0 <= r["b"] < n:
@@ -384,6 +565,10 @@ class Queries:
                     else "Zone › Firewall Services › Edit")
             out.append(f"Cloudflare refused to manage IP Access Rules ({self.rt.edge.auth_error[:120]}). "
                        f"Give the API token the permission {perm}; banned IPs are not being blocked at Cloudflare.")
+        if s.crowdsec_url and not s.crowdsec_enabled:
+            out.append("CROWDSEC_URL is set, but CROWDSEC_PASSWORD isn't, so nothing is read from CrowdSec.")
+        if self.rt.crowdsec.error:
+            out.append(f"CrowdSec isn't answering: {self.rt.crowdsec.error}. What it shows here may be out of date.")
         cf_banned = [ip for ip in self.rt.active_by_ip() if is_cloudflare(ip)]
         if cf_banned:
             out.append(
@@ -491,15 +676,27 @@ class Queries:
         if not wanted:
             wanted = set(ACTION_KEYS.values()) - {"Found"}
         jail_set = self._jail_filter(f)
+        # CrowdSec's jail has no attack type of its own: match the type of what each IP was caught for
+        by_scenario = [j for j in self.known_jails() if f.attack_types and is_crowdsec_jail(j)
+                       and (not f.jails or j in f.jails) and (not f.services or self.classify.service(j) in f.services)]
         facets = self.ip_list(rng, f, limit=1)["facets"]
         empty = {"range": rng, "since": int(since), "total": 0, "items": [], "facets": facets}
 
         where, params = ["t.ts >= ?"], [since]
         if jail_set is not None:
-            if not jail_set:
+            jail_set = jail_set - set(by_scenario)
+            if not jail_set and not by_scenario:
                 return empty
-            where.append(f"t.jail IN ({','.join('?' * len(jail_set))})")
-            params.extend(sorted(jail_set))
+            options = []
+            if jail_set:
+                options.append(f"t.jail IN ({','.join('?' * len(jail_set))})")
+                params.extend(sorted(jail_set))
+            if by_scenario:
+                caught = self.scenario_types()
+                ips = [ip for ip, kind in caught.items() if kind in f.attack_types]
+                options.append(f"(t.jail IN ({','.join('?' * len(by_scenario))}) AND t.ip IN (SELECT value FROM json_each(?)))")
+                params.extend([*by_scenario, json.dumps(ips)])
+            where.append("(" + " OR ".join(options) + ")")
         if f.countries:
             parts = []
             known = [c for c in f.countries if c != "--"]
@@ -548,6 +745,8 @@ class Queries:
 
     def _event_item(self, r: dict) -> dict:
         svc, atk = self.classify(r["jail"])
+        if is_crowdsec_jail(r["jail"]):
+            atk = self.scenario_types().get(r["ip"], atk)
         return {
             "id": r["id"], "ts": r["ts"], "action": r["action"], "jail": r["jail"], "service": svc,
             "attack_type": atk, "ip": r["ip"], "cc": r.get("cc"), "country": r.get("country"),
@@ -582,7 +781,9 @@ class Queries:
                  (SELECT COUNT(*) FROM cf_blocks WHERE ip = :ip) + (SELECT COUNT(*) FROM cf_manual WHERE ip = :ip)
                    AS edge_rows""", {"ip": ip})
         active = self.rt.active_by_ip().get(ip, [])
-        if not row and not active and not (counts["all_events"] or counts["failures"] or counts["cf_events"]
+        crowdsec = self.ip_crowdsec(ip)
+        listed = bool(crowdsec and (crowdsec["listing"] or crowdsec["total"]))
+        if not listed and not row and not active and not (counts["all_events"] or counts["failures"] or counts["cf_events"]
                                           or counts["http_requests"] or counts["edge_rows"]):
             return None
         if not g.get("geo_db") and self.rt.geoip:
@@ -610,6 +811,8 @@ class Queries:
         jails = []
         for j in sorted(per_jail.values(), key=lambda j: j["last"] or 0, reverse=True):
             svc, atk = self.classify(j["jail"])
+            if is_crowdsec_jail(j["jail"]):
+                atk = self.scenario_types().get(ip, atk)
             jails.append({**j, "service": svc, "attack_type": atk})
 
         # 30-day activity
@@ -683,7 +886,11 @@ class Queries:
         if self.rt.edge.enabled:
             edge.update(self.rt.edge.detail(ip))
             edge["can_control"] = can_edge
+        for a in (crowdsec or {}).get("alerts", []):
+            timeline.append({"ts": a["ts"], "type": "alert", "jail": None,
+                             "detail": f"{a['scenario']} · {a['events']} events" + (f" · {a['target']}" if a["target"] else "")})
         timeline.sort(key=lambda t: t["ts"], reverse=True)
+        rule = self.rt.cf_rules.for_ip(ip)
 
         first_seen = min((x for x in (g.get("first_seen"), counts["http_first"]) if x), default=None)
         last_seen = max((x for x in (g.get("last_seen"), counts["http_last"]) if x), default=None)
@@ -719,6 +926,8 @@ class Queries:
             "http": http,
             "cloudflare": cloudflare,
             "edge": edge,
+            "cf_rule": rule,
+            "crowdsec": crowdsec,
             "links": {
                 "abuseipdb": f"https://www.abuseipdb.com/check/{ip}",
                 "shodan": f"https://www.shodan.io/host/{ip}",
@@ -726,14 +935,18 @@ class Queries:
                 "ipinfo": f"https://ipinfo.io/{ip}",
             },
             "can_control": can_control,
+            "ban_options": (options := self.ban_options()),
+            "ban_forever": self.forever_option(options),
             "jails_available": [j["name"] for j in (self.rt.snapshot or {}).get("jails", [])] or self.known_jails(),
         }
 
     # ── /api/analytics ───────────────────────────────────────
-    def analytics(self, rng: str) -> dict:
-        return self._cached(("analytics", rng), lambda: self._analytics(rng), ttl=15)
+    def analytics(self, rng: str, full: bool = False) -> dict:
+        """full: complete lists instead of the top entries (for the CSV export)."""
+        return self._cached(("analytics", rng, full), lambda: self._analytics(rng, full), ttl=15)
 
-    def _analytics(self, rng: str) -> dict:
+    def _analytics(self, rng: str, full: bool = False) -> dict:
+        n_top, n_http = (None, -1) if full else (15, 20)
         now, since, span = self.window(rng)
         bucket = BUCKETS.get(rng, 86400)
         start = since if RANGES[rng] else now - span
@@ -743,7 +956,8 @@ class Queries:
             start = self._local_midnight(start, weekly=bucket > 86400)
         nb = int((now - start) // bucket) + 1
 
-        timeline = [{"t": int(start + i * bucket), "bans": 0, "failures": 0, "cf_events": 0, "unique_ips": 0}
+        timeline = [{"t": int(start + i * bucket), "bans": 0, "failures": 0, "cf_events": 0, "unique_ips": 0,
+                     "cs_alerts": 0, "cs_stopped": 0}
                     for i in range(nb)]
 
         def fill(key, sql, params):
@@ -756,6 +970,10 @@ class Queries:
         fill("failures", "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, COUNT(*) AS n FROM failures WHERE ts >= ? GROUP BY b",
              (start, bucket, start))
         fill("cf_events", "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, COUNT(*) AS n FROM cf_events WHERE ts >= ? GROUP BY b",
+             (start, bucket, start))
+        fill("cs_alerts", "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, COUNT(*) AS n FROM cs_alerts WHERE ts >= ? GROUP BY b",
+             (start, bucket, start))
+        fill("cs_stopped", "SELECT CAST((ts - ?) / ? AS INTEGER) AS b, SUM(n) AS n FROM cs_stopped WHERE ts >= ? GROUP BY b",
              (start, bucket, start))
         fill("unique_ips",
              """SELECT b, COUNT(DISTINCT ip) AS n FROM (
@@ -807,36 +1025,40 @@ class Queries:
                 target["failures"] += it["failures"]
                 target["cf_events"] += it["cf_events"]
 
-        def top(d, n=15):
+        def top(d, n=n_top):
             return sorted(d.values(), key=lambda x: (x["bans"], x["failures"], x["ips"], x.get("cf_events", 0)),
                           reverse=True)[:n]
 
-        # per jail, then rolled up by service and attack type
-        jail_stats: dict[str, dict] = {}
-        jail_ips: dict[str, set] = defaultdict(set)
+        # per jail, then rolled up by service and attack type (CrowdSec's jail splits by what it caught)
+        caught = self.scenario_types()
+        jail_stats: dict[tuple, dict] = {}
+        jail_ips: dict[tuple, set] = defaultdict(set)
+
+        def group(r):
+            return r["jail"], caught.get(r["ip"]) if is_crowdsec_jail(r["jail"]) else None
         for r in self.db.query("SELECT jail, ip, SUM(action = 'Ban') AS bans FROM events WHERE ts >= ? GROUP BY jail, ip", (since,)):
-            s = jail_stats.setdefault(r["jail"], {"bans": 0, "failures": 0})
+            s = jail_stats.setdefault(group(r), {"bans": 0, "failures": 0})
             s["bans"] += r["bans"]
-            jail_ips[r["jail"]].add(r["ip"])
+            jail_ips[group(r)].add(r["ip"])
         for r in self.db.query("SELECT jail, ip, COUNT(*) AS n FROM failures WHERE ts >= ? GROUP BY jail, ip", (since,)):
-            s = jail_stats.setdefault(r["jail"], {"bans": 0, "failures": 0})
+            s = jail_stats.setdefault(group(r), {"bans": 0, "failures": 0})
             s["failures"] += r["n"]
-            jail_ips[r["jail"]].add(r["ip"])
+            jail_ips[group(r)].add(r["ip"])
 
         def rollup(label_of):
             groups: dict[str, dict] = {}
             ipsets: dict[str, set] = defaultdict(set)
-            for jail, s in jail_stats.items():
-                name = label_of(jail)
+            for key, s in jail_stats.items():
+                name = label_of(*key)
                 g = groups.setdefault(name, {"name": name, "ips": 0, "bans": 0, "failures": 0, "cf_events": 0})
                 g["bans"] += s["bans"]
                 g["failures"] += s["failures"]
-                ipsets[name] |= jail_ips[jail]
+                ipsets[name] |= jail_ips[key]
             return groups, ipsets
 
-        by_jail, jail_sets = rollup(lambda j: j)
-        by_service, svc_sets = rollup(self.classify.service)
-        by_attack, atk_sets = rollup(self.classify.attack_type)
+        by_jail, jail_sets = rollup(lambda jail, _: jail)
+        by_service, svc_sets = rollup(lambda jail, _: self.classify.service(jail))
+        by_attack, atk_sets = rollup(lambda jail, kind: kind or self.classify.attack_type(jail))
         cf_rows = self.db.query("SELECT ip, source, COUNT(*) AS n FROM cf_events WHERE ts >= ? GROUP BY ip, source", (since,))
         for r in cf_rows:
             name = cf_attack_type(r["source"])
@@ -851,9 +1073,9 @@ class Queries:
             for name, g in groups.items():
                 g["ips"] = len(sets[name])
 
-        top_ips = sorted(items, key=lambda it: (it["bans"] + it["failures"] + it["cf_events"]), reverse=True)[:15]
+        top_ips = sorted(items, key=lambda it: (it["bans"] + it["failures"] + it["cf_events"]), reverse=True)[:n_top]
         repeat = sorted((it for it in items if it["bans"] >= 2), key=lambda it: (it["bans"], it["last_seen"] or 0),
-                        reverse=True)[:15]
+                        reverse=True)[:n_top]
 
         def rows(sql, params):
             return [dict(r) for r in self.db.query(sql, params)]
@@ -875,6 +1097,7 @@ class Queries:
                 "escalations": self._count("SELECT COUNT(*) FROM events WHERE action = 'Increase Ban' AND ts >= ?", (since,)),
             },
             "timeline": timeline,
+            "crowdsec": self._crowdsec_analytics(since, full),
             "new_vs_returning": nvr,
             "by_country": top(by_country),
             "by_attack_type": top(by_attack),
@@ -888,10 +1111,10 @@ class Queries:
                                  for it in repeat],
             "top_paths": rows(
                 """SELECT path, COUNT(*) AS count, COUNT(DISTINCT ip) AS ips FROM http_requests
-                   WHERE ts >= ? AND status >= 400 GROUP BY path ORDER BY count DESC LIMIT 20""", (since,)) if npm_on else [],
+                   WHERE ts >= ? AND status >= 400 GROUP BY path ORDER BY count DESC LIMIT ?""", (since, n_http)) if npm_on else [],
             "top_user_agents": rows(
                 """SELECT ua, COUNT(*) AS count FROM http_requests WHERE ts >= ? AND status >= 400
-                   GROUP BY ua ORDER BY count DESC LIMIT 20""", (since,)) if npm_on else [],
+                   GROUP BY ua ORDER BY count DESC LIMIT ?""", (since, n_http)) if npm_on else [],
             "http_status": rows(
                 """SELECT status, COUNT(*) AS count FROM http_requests WHERE ts >= ? AND status >= 400
                    GROUP BY status ORDER BY count DESC""", (since,)) if npm_on else [],

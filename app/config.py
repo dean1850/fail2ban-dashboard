@@ -7,9 +7,10 @@ import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = "2.1.2"
+VERSION = "2.2.0"
 
 log = logging.getLogger("f2bd")
 
@@ -134,8 +135,8 @@ class Settings:
     tz: ZoneInfo = field(default_factory=lambda: ZoneInfo("UTC"))
     # login
     username: str = "admin"
-    password: str = ""
-    secret_key: str = ""
+    password: str = field(default="", repr=False)
+    secret_key: str = field(default="", repr=False)
     session_hours: int = 12
     trust_proxy: bool = False
     # map
@@ -149,7 +150,7 @@ class Settings:
     geoip_update_days: int = 30
     rdns_enabled: bool = True
     # Cloudflare
-    cf_api_token: str = ""
+    cf_api_token: str = field(default="", repr=False)
     cf_zone_ids: list = field(default_factory=list)
     cf_poll_seconds: int = 120
     cf_backfill_hours: int = 24
@@ -159,6 +160,12 @@ class Settings:
     cf_block_jails: list = field(default_factory=list)
     cf_account_id: str = ""
     cf_block_sync_minutes: int = 10
+    # CrowdSec
+    crowdsec_url: str = ""
+    crowdsec_user: str = ""
+    crowdsec_password: str = field(default="", repr=False)
+    crowdsec_metrics_url: str = ""
+    crowdsec_poll_seconds: int = 30
     # behaviour
     jail_labels: dict = field(default_factory=dict)
     refresh_seconds: int = 10
@@ -186,12 +193,30 @@ class Settings:
         return self.cf_block in ("manual", "auto") and bool(self.cf_api_token) and bool(self.cf_block_scopes)
 
     @property
+    def crowdsec_enabled(self) -> bool:
+        return bool(self.crowdsec_url and self.crowdsec_user and self.crowdsec_password)
+
+    @property
     def home(self) -> dict | None:
         if self.home_lat is None or self.home_lon is None:
             return None
         if not (-90 <= self.home_lat <= 90 and -180 <= self.home_lon <= 180):
             return None
         return {"lat": self.home_lat, "lon": self.home_lon, "label": self.home_label}
+
+
+def _metrics_url(api_url: str) -> str:
+    """CrowdSec serves its metrics on port 6060 of the same host unless told otherwise."""
+    value = _str("CROWDSEC_METRICS_URL")
+    if value or not api_url:
+        return "" if value.lower() == "off" else value
+    host = urlsplit(api_url).hostname or ""
+    return f"http://{f'[{host}]' if ':' in host else host}:6060/metrics" if host else ""
+
+
+def _url(name: str) -> str:
+    value = _str(name).rstrip("/")
+    return value if not value or "://" in value else f"http://{value}"
 
 
 def load_settings() -> Settings:
@@ -236,6 +261,11 @@ def load_settings() -> Settings:
         cf_block_jails=[j.lower() for j in _list("CF_BLOCK_JAILS")],
         cf_account_id=_str("CF_ACCOUNT_ID"),
         cf_block_sync_minutes=_int("CF_BLOCK_SYNC_MINUTES", 10, minimum=2),
+        crowdsec_url=_url("CROWDSEC_URL"),
+        crowdsec_user=_str("CROWDSEC_USER", "crowdsec-web-ui") or "crowdsec-web-ui",
+        crowdsec_password=os.environ.get("CROWDSEC_PASSWORD", "").strip(),
+        crowdsec_metrics_url=_metrics_url(_url("CROWDSEC_URL")),
+        crowdsec_poll_seconds=_int("CROWDSEC_POLL_SECONDS", 30, minimum=5),
         jail_labels=parse_jail_labels(_str("JAIL_LABELS")),
         refresh_seconds=_int("REFRESH_SECONDS", 10, minimum=2),
         ingest_interval=max(1.0, float(_int("INGEST_SECONDS", 3, minimum=1))),

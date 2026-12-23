@@ -163,3 +163,20 @@ def test_dashboard_api_against_real_fail2ban(f2b, monkeypatch):
         assert c.post("/api/ban", json={"ip": "bad", "jail": "dashtest"}, headers=CSRF).status_code == 400
         collector.cycle()
         assert c.get("/api/summary").json()["kpis"]["active_bans"] == 1
+
+        # permanent in a jail whose bans end: banned again when the ban is gone, until UNBAN
+        ip = "198.51.100.77"
+        r = c.post("/api/ban", json={"ip": ip, "permanent": True}, headers=CSRF)
+        assert r.status_code == 200 and "permanently" in r.json()["message"]
+
+        def cycle():
+            collector._last_socket = 0
+            collector.cycle()
+            return {b["ip"] for b in sock.snapshot()["bans"]}
+        assert ip in cycle()
+        ban = _wait(lambda: (collector.cycle(), c.get(f"/api/ip/{ip}").json().get("bans_active"))[1])[0]
+        assert ban["permanent"] and ban["until"] is None
+        assert sock.unban(ip) == 1  # as if it ran out
+        assert ip in cycle()
+        assert c.post(f"/api/ip/{ip}/unban", json={"jail": None}, headers=CSRF).json()["count"] == 1
+        assert ip not in cycle()

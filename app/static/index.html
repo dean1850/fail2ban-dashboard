@@ -44,6 +44,7 @@
       <span class="live" id="live" data-state="offline"><i></i><b>OFFLINE</b></span>
       <span class="clock mono" id="clock"></span>
       <div class="seg range" id="range" role="group" aria-label="Time range"></div>
+      <button class="btn ghost" id="guide-btn" aria-label="How it works" title="How it works">?</button>
       <div class="user" id="user" hidden>
         <button class="btn ghost" id="user-btn" aria-haspopup="true" aria-expanded="false"><span id="user-name">admin</span> ▾</button>
         <div class="menu" id="user-menu" hidden><button class="btn ghost" id="logout-btn">Logout</button></div>
@@ -94,7 +95,7 @@
       <div class="panel threats-panel">
         <div class="threats-head">
           <div class="seg" id="th-view" role="group" aria-label="View">
-            <button data-v="ips" class="on">IPs</button><button data-v="events">EVENTS</button>
+            <button data-v="ips" class="on">IPs</button><button data-v="events">EVENTS</button><button data-v="alerts" hidden>ALERTS</button><button data-v="cloudflare" hidden>CLOUDFLARE</button>
           </div>
           <span class="total mono" id="th-total"></span>
           <span class="grow"></span>
@@ -107,6 +108,10 @@
     </section>
 
     <section id="tab-analytics" class="tab" role="tabpanel">
+      <div class="an-top">
+        <div class="seg" id="an-view" role="group" aria-label="Section"></div>
+        <button class="btn" id="an-csv" title="Everything in Analytics for the chosen time range, as one spreadsheet file">⭳ EXPORT ALL (CSV)</button>
+      </div>
       <div class="an-grid" id="an-grid"></div>
     </section>
   </main>

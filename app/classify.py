@@ -24,6 +24,7 @@ ATTACK_TYPES = (BRUTE, SCAN, BOTS, EXPLOIT, FLOOD, REPEAT, OTHER)
 # specific applications come before the generic web-server rules: "npm-jellyfin" is Jellyfin.
 _RULES: list[tuple[str, str | None, str]] = [
     (r"recidive", "Repeat offenders", REPEAT),
+    (r"crowdsec", "CrowdSec", OTHER),  # the attack type comes from the scenario (see scenario_attack_type)
     (r"home-?assistant|\bhass\b|hass-", "Home Assistant", BRUTE),
     (r"jellyfin", "Jellyfin", BRUTE),
     (r"\bemby", "Emby", BRUTE),
@@ -132,6 +133,25 @@ def _web_service(name: str) -> str:
         if pattern.search(name):
             return label
     return "Web"
+
+
+# CrowdSec scenario name → attack type. First match wins.
+_SCENARIOS = [
+    (re.compile(r"(?:^|[-_/])(?:bf|bruteforce|brute)\b|[-_]bf[-_]|brute-?force|user-?enum|credential"), BRUTE),
+    (re.compile(r"ddos|\bdos\b|flood"), FLOOD),
+    (re.compile(r"cve|exploit|sqli|xss|rce|log4|backdoor|traversal|vpatch|appsec|injection|webshell|grafana-|fortinet|f5-"), EXPLOIT),
+    (re.compile(r"crawl|user-agent|\bbots?\b|scraper"), BOTS),
+    (re.compile(r"prob|scan|sensitive|admin-interface|open-proxy|wordpress|http|nginx"), SCAN),
+]
+
+
+def scenario_attack_type(scenario: str | None) -> str:
+    name = (scenario or "").lower()
+    return next((attack for pattern, attack in _SCENARIOS if pattern.search(name)), OTHER)
+
+
+def is_crowdsec_jail(jail: str | None) -> bool:
+    return "crowdsec" in (jail or "").lower()
 
 
 EDGE = "Edge block"

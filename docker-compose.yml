@@ -16,3 +16,13 @@ services:
       - ${NPM_LOG_DIR:-./unused/npm-logs}:/npm-logs:ro
       # dashboard database, GeoIP files and auth.log
       - ${DATA_PATH:-./data}:/data
+    # CrowdSec in a container (optional): remove the "#" here and at the bottom, so the
+    # dashboard can reach it by name. See "CrowdSec" in the deployment guide.
+#    networks:
+#      - default
+#      - crowdsec
+
+#networks:
+#  crowdsec:
+#    external: true
+#    name: ${CROWDSEC_NETWORK:?Set CROWDSEC_NETWORK in .env}

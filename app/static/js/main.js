@@ -1,8 +1,9 @@
 // Boot, router, header/KPIs, refresh loop and live stream.
+import { openGuide } from './guide.js';
 import { polyfillCountryFlagEmojis } from '../vendor/flag-polyfill.mjs';
 import { get, post, onUnauth, createStream } from './api.js';
 import { state, bus, on, emit, RANGES, parseHash, writeHash, patchHash, sourceOn } from './state.js';
-import { h, svgEl, $, $$, flag, fmtNum, countUp, startTicker, pct, isBanAction, reduced } from './util.js';
+import { h, svgEl, $, $$, flag, fmtNum, countUp, startTicker, pct, plural, isBanAction, reduced } from './util.js';
 import { sparkline, C, hideTip } from './charts.js';
 import { toast } from './toast.js';
 import { showLogin } from './login.js';
@@ -69,6 +70,7 @@ function setRange(r) {
   requestRefresh(true);
 }
 function wireUser() {
+  $('#guide-btn').onclick = openGuide;
   const btn = $('#user-btn'), menu = $('#user-menu');
   btn.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; btn.setAttribute('aria-expanded', !menu.hidden); };
   document.addEventListener('click', () => { menu.hidden = true; });
@@ -80,7 +82,7 @@ function setLive(st) {
   $('b', el).textContent = st === 'live' ? 'LIVE' : st === 'polling' ? 'POLLING' : 'OFFLINE';
 }
 
-const SRC = [['log', 'LOG'], ['socket', 'SOCKET'], ['geoip', 'GEO'], ['npm', 'NPM'], ['cloudflare', 'CF'], ['edge', 'EDGE'], ['rdns', 'DNS']];
+const SRC = [['log', 'LOG'], ['socket', 'SOCKET'], ['geoip', 'GEO'], ['npm', 'NPM'], ['crowdsec', 'CROWDSEC'], ['cloudflare', 'CF'], ['edge', 'EDGE'], ['rdns', 'DNS']];
 function drawLights(sources) {
   $('#lights').replaceChildren(...SRC.map(([k, l]) => {
     const s = sources?.[k];
@@ -102,7 +104,9 @@ const KPIS = [
   { id: 'failures', label: 'Failed attempts', prev: 'failures_prev', spark: 'failures', color: C.fail },
   { id: 'unique_ips', label: 'Unique IPs', prev: 'unique_ips_prev', color: C.cyan },
   { id: 'countries', label: 'Countries', color: C.cyan },
-  { id: 'cf_events', label: 'Cloudflare events', prev: 'cf_events_prev', spark: 'cf_events', color: C.edge, src: 'cloudflare' },
+  { id: 'cf_events', label: 'Cloudflare events', prev: 'cf_events_prev', spark: 'cf_events', color: C.edge, src: 'cloudflare', note: (k) => (k.cf_rules != null ? `${plural(k.cf_rules, 'IP access rule')} in Cloudflare` : '') },
+  { id: 'cs_alerts', label: 'CrowdSec alerts', prev: 'cs_alerts_prev', spark: 'cs_alerts', color: C.ok, src: 'crowdsec' },
+  { id: 'cs_stopped', label: 'Blocklist hits', prev: 'cs_stopped_prev', spark: 'cs_stopped', color: C.ok, src: 'crowdsec', note: (k) => `Requests refused because the visitor is one of ${fmtNum(k.cs_listed)} IPs on CrowdSec's community blocklist` },
   { id: 'edge_blocked', label: 'Edge blocks', color: C.edge, src: 'edge' },
 ];
 function drawKpis(s) {
@@ -122,6 +126,7 @@ function drawKpis(s) {
     const p = k.prev ? pct(kp[k.id], kp[k.prev]) : null;
     if (p == null || !isFinite(p)) { d.textContent = k.prev && kp[k.prev] === 0 && kp[k.id] > 0 ? '▲ new' : ''; d.className = 'kpi-d mono' + (d.textContent ? ' up' : ''); }
     else { d.textContent = `${p > 0 ? '▲' : p < 0 ? '▼' : '■'} ${Math.abs(p).toFixed(0)}%`; d.className = 'kpi-d mono ' + (p > 0 ? 'up' : p < 0 ? 'down' : ''); d.title = `vs previous period (${fmtNum(kp[k.prev])})`; }
+    if (k.note) el.title = k.note(kp);
     const sv = $('svg', el);
     if (k.spark && s.spark?.[k.spark]) { sv.style.display = ''; sparkline(sv, s.spark[k.spark], k.color); } else sv.style.display = 'none';
   }

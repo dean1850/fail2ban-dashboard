@@ -1,7 +1,7 @@
 // ANALYTICS tab.
 import { get } from './api.js';
 import { state, sourceOn } from './state.js';
-import { h, $, flag, fmtNum, agoEl, plural } from './util.js';
+import { h, $, flag, fmtNum, agoEl, plural, scenarioEl, csvCell, downloadText } from './util.js';
 import { C, timeline, hbars, donut, stacked, heatmap, empty } from './charts.js';
 import { openIp } from './infocard.js';
 import { toast } from './toast.js';
@@ -22,12 +22,33 @@ function panel(id, title, { wide = false, toggle, hideWhen } = {}) {
   return el;
 }
 
+const noCs = () => !data?.crowdsec;
+// one section at a time keeps the page short
+const SECTIONS = {
+  overview: ['OVERVIEW', ['totals', 'timeline', 'countries', 'types', 'services']],
+  attackers: ['ATTACKERS', ['topips', 'repeat', 'asn', 'jails', 'nvr', 'heat']],
+  crowdsec: ['CROWDSEC', ['cs', 'csScen', 'csSites', 'csStop', 'csList', 'csLogs'], () => !noCs()],
+  web: ['REQUESTS', ['paths', 'uas', 'status', 'cfa', 'cfs'], () => sourceOn('npm') || sourceOn('cloudflare')],
+};
+let section = 'overview';
+function drawSections() {
+  if (SECTIONS[section][2]?.() === false) section = 'overview';
+  $('#an-view').replaceChildren(...Object.entries(SECTIONS).filter(([, s]) => s[2]?.() !== false).map(([k, s]) =>
+    h('button', { type: 'button', class: k === section ? 'on' : '', onclick: () => { section = k; render(); } }, s[0])));
+}
 function build() {
   built = true;
+  $('#an-csv').onclick = exportAll;
   const g = $('#an-grid');
   g.replaceChildren(
     panel('totals', 'OVERVIEW', { wide: true }),
     panel('timeline', 'ACTIVITY OVER TIME', { wide: true }),
+    panel('cs', 'CROWDSEC', { wide: true, hideWhen: noCs }),
+    panel('csScen', 'WHAT CROWDSEC CAUGHT', { hideWhen: noCs }),
+    panel('csSites', 'TARGETED SITES', { hideWhen: () => noCs() || !data?.crowdsec?.targets.length }),
+    panel('csStop', 'STOPPED BY THE COMMUNITY BLOCKLIST', { hideWhen: noCs }),
+    panel('csList', 'COMMUNITY BLOCKLIST BY REASON', { hideWhen: noCs }),
+    panel('csLogs', 'LOGS CROWDSEC READS', { hideWhen: () => noCs() || !data?.crowdsec?.engine?.files?.length }),
     panel('countries', 'TOP COUNTRIES', { toggle: { key: 'country', opts: [['bans', 'BANS'], ['failures', 'FAILS'], ['ips', 'IPS']] } }),
     panel('types', 'ATTACK TYPES'),
     panel('services', 'SERVICES'),
@@ -65,7 +86,8 @@ function ipTable(rows, cols) {
 function render() {
   if (!data) return;
   const d = data, T = d.totals || {};
-  for (const p of Object.values(panels)) p.el.hidden = !!p.hideWhen?.();
+  drawSections();
+  for (const [id, p] of Object.entries(panels)) p.el.hidden = !SECTIONS[section][1].includes(id) || !!p.hideWhen?.();
   const cfOn = sourceOn('cloudflare');
   const tiles = [['Bans', T.bans, C.ban], ['Failed attempts', T.failures, C.fail], ['Unique IPs', T.unique_ips, C.cyan], ['Countries', T.countries, C.cyan], ['Escalations', T.escalations, C.ban]];
   if (cfOn) tiles.push(['Cloudflare events', T.cf_events, C.edge]);
@@ -74,7 +96,10 @@ function render() {
 
   const series = [{ key: 'bans', label: 'Bans', color: C.ban, type: 'bar' }, { key: 'failures', label: 'Failed attempts', color: C.fail }];
   if (cfOn) series.push({ key: 'cf_events', label: 'Cloudflare events', color: C.edge });
+  if (d.crowdsec) series.push({ key: 'cs_alerts', label: 'CrowdSec alerts', color: C.ok }, { key: 'cs_stopped', label: 'Blocklist hits', color: C.ok });
   timeline(panels.timeline.body, d.timeline, series, { bucket: d.bucket });
+
+  if (d.crowdsec) crowdsec(d.crowdsec);
 
   hbars(panels.countries.body, sorted(d.by_country, metric.country), { name: (r) => r.country || r.cc, cc: (r) => r.cc, value: (r) => r[metric.country] || 0, color: metric.country === 'bans' ? C.ban : metric.country === 'failures' ? C.fail : C.cyan,
     tipFn: (r) => [h('div', { class: 'tip-h' }, r.country), `${plural(r.bans, 'ban')} · ${plural(r.failures, 'failure')} · ${plural(r.ips, 'IP')}`] });
@@ -92,6 +117,62 @@ function render() {
   hbars(panels.status.body, d.http_status, { name: (r) => String(r.status), value: (r) => r.count, color: C.fail });
   hbars(panels.cfa.body, d.cf_actions, { name: (r) => r.action, value: (r) => r.count, color: C.edge });
   hbars(panels.cfs.body, d.cf_sources, { name: (r) => r.source, value: (r) => r.count, color: C.edge });
+}
+function crowdsec(c) {
+  const e = c.engine || {};
+  const tile = (label, value, color = C.ok) => h('div', { class: 'ov-t', style: { '--c': color } }, h('b', { class: 'mono' }, value), h('span', null, label));
+  const allow = (c.allowlists || []).flatMap((a) => a.items.map((i) => `${i.value}${i.note ? ` (${i.note})` : ''}`));
+  const skipped = (e.whitelisted || []).map((w) => `${w.name}: ${fmtNum(w.count)}`);
+  const line = (k, v) => h('div', null, h('span', { class: 'dim' }, k), h('span', null, v));
+  panels.cs.body.replaceChildren(
+    h('div', { class: 'ov' }, tile('Alerts', fmtNum(c.alerts)), tile('Active decisions', fmtNum(c.active), C.ban), tile('Blocklist hits', fmtNum(c.stopped)),
+      tile('IPs on the blocklist', fmtNum(c.listed), C.cyan), e.read != null ? tile('Log lines read', fmtNum(e.read), C.cyan) : null),
+    h('div', { class: 'facts' },
+      line('Engine', e.version ? `${e.version} · running` : c.metrics_error ? `no metrics (${c.metrics_error})` : '–'),
+      e.last_pull ? line('Blocklist updated', agoEl(e.last_pull)) : null,
+      ...(e.bouncers || []).map((b) => line(`Blocker "${b.name}"`, ['fetched the list ', agoEl(b.last_pull)])),
+      line('Allowlist', allow.length ? allow.join(', ') : 'empty'),
+      skipped.length ? line('Ignored on purpose (log lines)', skipped.join(' · ')) : null));
+  hbars(panels.csScen.body, c.scenarios, { name: (r) => scenarioEl(r.name), sub: (r) => plural(r.ips, 'IP'), value: (r) => r.count, color: C.ok });
+  hbars(panels.csSites.body, c.targets, { name: (r) => r.name, sub: (r) => plural(r.ips, 'IP'), value: (r) => r.count, color: C.fail });
+  panels.csStop.body.replaceChildren(ipTable(c.stopped_ips, [{ l: 'Network', f: (r) => r.as_org || '–' }, { l: 'Requests', num: 1, f: (r) => fmtNum(r.count), color: C.ok }]));
+  hbars(panels.csList.body, c.list_reasons, { name: (r) => r.name, value: (r) => r.count, color: C.cyan });
+  hbars(panels.csLogs.body, e.files, { name: (r) => r.name, sub: (r) => `${fmtNum(r.parsed)} understood`, value: (r) => r.read, color: C.cyan });
+}
+/* ---- every list behind the charts, complete, as titled blocks in one file ---- */
+const TIMES = new Set(['t', 'first_seen', 'last_seen', 'last_pull']);
+const COL = { t: 'start', cc: 'country_code', as_org: 'network', cs_alerts: 'crowdsec_alerts', cs_stopped: 'blocklist_hits', cf_events: 'cloudflare_events', ua: 'user_agent', ips: 'unique_ips' };
+async function exportAll() {
+  const btn = $('#an-csv'); btn.disabled = true;
+  try {
+    const d = await get('api/analytics', { range: state.range, full: true }), c = d.crowdsec, e = c?.engine || {};
+    const val = (k, v) => (TIMES.has(k) && v ? new Date(v * 1000).toISOString() : v);
+    const out = [];
+    const block = (title, list) => {
+      if (!list?.length) return;
+      const cols = [...new Set(list.flatMap((r) => Object.keys(r)))];
+      if (out.length) out.push('');
+      out.push(csvCell(title), cols.map((k) => csvCell(COL[k] || k)).join(','), ...list.map((r) => cols.map((k) => csvCell(val(k, r[k]))).join(',')));
+    };
+    const pairs = (o) => Object.entries(o).filter(([, v]) => v != null).map(([k, v]) => ({ name: COL[k] || k, value: val(k, v) }));
+    const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    block('Totals', [{ name: 'range', value: d.range }, { name: 'exported', value: new Date().toISOString() }, ...pairs(d.totals)]);
+    block('Activity over time (UTC)', d.timeline);
+    block('Countries', d.by_country); block('Attack types', d.by_attack_type); block('Services', d.by_service); block('Jails', d.by_jail); block('Networks', d.by_asn);
+    block(`Weekday and hour (${d.tz})`, d.heatmap?.cells?.map(([w, hour, count]) => ({ weekday: DAYS[w], hour, count })));
+    block('New and returning attackers (UTC)', d.new_vs_returning); block('Repeat offenders', d.repeat_offenders); block('Attacking IPs', d.top_ips);
+    block('Probed paths', d.top_paths); block('User agents', d.top_user_agents); block('HTTP status', d.http_status);
+    block('Cloudflare actions', d.cf_actions); block('Cloudflare sources', d.cf_sources);
+    if (c) {
+      block('CrowdSec', pairs({ version: e.version, last_pull: e.last_pull, alerts: c.alerts, active_decisions: c.active, blocklist_hits: c.stopped, ips_on_blocklist: c.listed, log_lines_read: e.read, log_lines_understood: e.parsed }));
+      block('CrowdSec scenarios', c.scenarios); block('CrowdSec targeted sites', c.targets); block('Stopped by the community blocklist', c.stopped_ips);
+      block('Community blocklist by reason', c.list_reasons); block('Logs CrowdSec reads', e.files); block('CrowdSec blockers', e.bouncers);
+      block('CrowdSec allowlist', c.allowlists.flatMap((a) => a.items.map((i) => ({ list: a.name, value: i.value, note: i.note })))); block('Ignored on purpose', e.whitelisted);
+    }
+    // the first character tells Excel the file is UTF-8
+    downloadText(`threat-grid-analytics-${state.range}.csv`, '\ufeff' + out.join('\r\n'));
+    toast('Exported everything in Analytics', { kind: 'ok' });
+  } catch (err) { toast(err.message, { kind: 'err', title: 'Export failed' }); } finally { btn.disabled = false; }
 }
 const rows = (r, cols) => ipTable(r, cols);
 

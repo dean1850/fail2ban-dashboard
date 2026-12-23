@@ -89,6 +89,7 @@ class NPMLogs:
         self.ignore_networks = list(ignore_networks or [])
         self.status = {"ok": False, "detail": "Not configured"}
         self.enabled = False
+        self.on_rows = None  # called with each batch of new requests
         self.cloudflare_share = 0.0  # share of recent requests from the internet whose client IP is Cloudflare's
         self._cf_seen = 0
         self._total_seen = 0
@@ -185,5 +186,7 @@ class NPMLogs:
                        VALUES (:ts, :ip, :host, :method, :path, :uri, :status, :ua, :referer)""",
                     rows,
                 )
+            if self.on_rows:
+                self.on_rows(rows)
         state[key] = {"inode": st.st_ino, "offset": new_offset}
         return len(rows)

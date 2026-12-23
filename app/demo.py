@@ -13,12 +13,14 @@ import hashlib
 import random
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .cf_block import EdgeBlocker, MemoryAccessRules
 from .collector import Collector
+from .cf_rules import CloudflareRules
 from .config import Settings
+from .crowdsec import CrowdSec
 from .db import Database
 
 CITIES = [
@@ -78,7 +80,16 @@ JAILS = {
     "nginx-botsearch": (5, 3, 7200, "jellyfin.example.com", ("GET", None, 404)),
     "tradetally": (2, 5, 3600, "trade.example.com", ("POST", "/api/auth/login", 401)),
     "adguard": (2, 5, 3600, "dns.example.com", ("POST", "/control/login", 403)),
+    "crowdsec": (6, 1, 14400, "trade.example.com", ("GET", None, 403)),
 }
+# scenario: (weight, leads to a ban)
+SCENARIOS = {
+    "crowdsecurity/http-probing": (9, True), "crowdsecurity/http-sensitive-files": (6, True),
+    "crowdsecurity/http-admin-interface-probing": (3, True), "crowdsecurity/http-bad-user-agent": (3, True),
+    "crowdsecurity/http-cve-2021-41773": (2, True), "crowdsecurity/http-crawl-non_statics": (4, False),
+    "LePresidente/http-generic-401-bf": (2, False),
+}
+LIST_REASONS = {"http:scan": 48, "http:bruteforce": 22, "ssh:bruteforce": 16, "http:exploit": 9, "http:crawl": 5}
 PROBE_PATHS = ["/wp-login.php", "/.env", "/.git/config", "/xmlrpc.php", "/phpmyadmin/index.php", "/admin/config.php",
                "/cgi-bin/luci", "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php", "/actuator/env",
                "/boaform/admin/formLogin", "/server-status", "/owa/auth/logon.aspx", "/.aws/credentials",
@@ -323,6 +334,80 @@ class DemoSocket:
         return 1
 
 
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class DemoCrowdSec:
+    """Stands in for CrowdSec's API: one alert per ban of the demo's crowdsec jail, plus some that never ban."""
+
+    def __init__(self, world: DemoWorld, db: Database):
+        self.world = world
+        self.db = db
+        self.cleared: dict[str, float] = {}
+        self.listed = [ip for ip in world.ips if ip.startswith("192.0.2.")]
+
+    def alerts(self, **query) -> list[dict]:
+        if query.get("origin") == "lists":
+            return []
+        if query.get("origin") == "CAPI":
+            rnd = random.Random(7)
+            reasons = rnd.choices(list(LIST_REASONS), weights=list(LIST_REASONS.values()), k=len(self.listed))
+            return [{"decisions": [{"value": ip, "type": "ban", "origin": "CAPI", "scenario": why, "duration": "96h"}
+                                   for ip, why in zip(self.listed, reasons) if ip not in self.cleared]}]
+        now = time.time()
+        rows = [(r["ts"], r["ip"], True) for r in self.db.query(
+            "SELECT ts, ip FROM events WHERE jail = 'crowdsec' AND action = 'Ban'")]
+        day = int(now // 21600)
+        rows += [((day - i) * 21600 + 900, self.world.ips[(day - i) * 37 % 480], False) for i in range(1, 60)]
+        return [self._alert(ts, ip, bans, now) for ts, ip, bans in rows]
+
+    def _alert(self, ts: float, ip: str, bans: bool, now: float) -> dict:
+        rnd = random.Random(f"{ts:.0f}|{ip}")
+        names = {k: v[0] for k, v in SCENARIOS.items() if v[1] is bans}
+        scenario = rnd.choices(list(names), weights=list(names.values()))[0]
+        host = rnd.choice(["trade.example.com", "jellyfin.example.com", "ha.example.com"])
+        ua, n = rnd.choice(USER_AGENTS), rnd.randint(4, 12)
+        events = [{"timestamp": _iso(ts - 8 + i * 0.6), "meta": [{"key": k, "value": v} for k, v in {
+            "http_verb": "GET", "http_path": path, "http_status": "403", "http_user_agent": ua,
+            "target_fqdn": host}.items()]} for i, path in enumerate(rnd.sample(PROBE_PATHS, n))]
+        left = ts + 14400 - now
+        if (("crowdsec", ip) not in self.world.bans or self.cleared.get(ip, 0) > ts) and left > 0:
+            left = -1
+        return {"uuid": hashlib.sha1(f"{ts:.0f}|{ip}".encode()).hexdigest(), "created_at": _iso(ts), "scenario": scenario,
+                "message": f"Ip {ip} performed '{scenario}' ({n} events)", "events_count": n, "events": events,
+                "source": {"scope": "Ip", "value": ip},
+                "decisions": [{"duration": f"{left:.0f}s", "origin": "crowdsec", "type": "ban", "value": ip}] if bans else []}
+
+    def allowlists(self) -> list[dict]:
+        return [{"name": "home", "items": [{"value": "198.51.100.200", "description": "Home connection"}]}]
+
+    def delete_decisions(self, ip: str) -> int:
+        self.cleared[ip] = time.time()
+        return 1
+
+    def metrics(self) -> str:
+        n = int(time.time() // 60 % 100000)
+        lines = ['cs_info{version="v1.8.3-demo"} 1', f"cs_capi_last_pull_timestamp {time.time() - 2400}",
+                 f'cs_lapi_bouncer_requests_total{{bouncer="npm-blocker",method="GET",route="/v1/decisions/stream"}} {n}',
+                 f'cs_node_wl_hits_ok_total{{name="home",reason="Home connection",source="proxy-host-1_access.log"}} {n // 3}']
+        for i, share in enumerate((9, 5, 3, 1), start=1):
+            source = f'source="/logs/proxy-host-{i}_access.log"'
+            lines += [f"cs_filesource_hits_total{{{source}}} {n * share}", f"cs_parser_hits_ok_total{{{source}}} {n * share}"]
+        return "\n".join(lines)
+
+
+def _seed_stopped(db: Database, client: DemoCrowdSec) -> None:
+    rnd, hour = random.Random(11), int(time.time() // 3600) * 3600
+    if db.one("SELECT 1 FROM cs_stopped LIMIT 1"):
+        return
+    rows = {(hour - 3600 * rnd.randrange(720), rnd.choice(client.listed[:60])): rnd.randint(1, 14) for _ in range(500)}
+    with db.write() as w:
+        w.executemany("INSERT INTO cs_stopped (ts, ip, n) VALUES (?, ?, ?)", [(ts, ip, n) for (ts, ip), n in rows.items()])
+        w.executemany("INSERT INTO ips (ip, first_seen, last_seen) VALUES (?, ?, ?) ON CONFLICT(ip) DO NOTHING",
+                      [(ip, ts, ts) for ts, ip in rows])
+
+
 def make_demo_collector(settings: Settings, db: Database) -> Collector:
     world = DemoWorld(settings, db)
     world.backfill()
@@ -347,9 +432,19 @@ def make_demo_collector(settings: Settings, db: Database) -> Collector:
     with db.write() as w:
         w.execute("DELETE FROM cf_blocks")
         w.execute("DELETE FROM cf_manual")
-    edge = EdgeBlocker(db, MemoryAccessRules(), [("zones", "demo-zone-1"), ("zones", "demo-zone-2")], "auto",
+    api, zones = MemoryAccessRules(), [("zones", "demo-zone-1"), ("zones", "demo-zone-2")]
+    api.create(zones[0], "198.51.100.200", "whitelist", "Home connection")
+    api.create(zones[0], "198.51.100.77", "block", "Fail2Ban npm-jellyfin")
+    for rule in api.rules.values():
+        rule["created_on"] = _iso(time.time() - 9 * 86400)
+    edge = EdgeBlocker(db, api, zones, "auto",
                        settings.cf_block_mode, [j for j in JAILS if j != "sshd"], active_fn=collector.active_by_ip,
                        is_public=collector.is_public, notify=collector.notify)
     edge.ready_fn = collector.ready.is_set
     collector.edge = edge
+    collector.cf_rules = CloudflareRules(api, zones, active_fn=collector.active_by_ip, bans_known=lambda: True,
+                                         notify=collector.notify)
+    client = DemoCrowdSec(world, db)
+    collector.crowdsec = CrowdSec(db, client, 10, settings.retention_days, notify=collector.notify)
+    _seed_stopped(db, client)
     return collector

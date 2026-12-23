@@ -25,6 +25,7 @@ State-changing requests (`POST`) must send the header `X-Requested-With: fetch` 
   "version": "2.0.0"
 }
 ```
+`can_write` is true when a login is set and used: it allows removing Cloudflare rules and clearing CrowdSec.
 `can_control` is true only when logged in **and** the fail2ban socket is reachable. The UI hides Ban/Unban controls otherwise.
 
 ## `POST /api/login`
@@ -83,6 +84,7 @@ Header KPIs, data-source health and sparklines.
 ```
 - `spark` arrays always have the same length; bucket `i` starts at `start + i*bucket`.
 - `home` is `null` when `HOME_LAT`/`HOME_LON` are not set.
+- `kpis` also has `cs_alerts`, `cs_stopped` (each with `_prev`), `cs_listed` and `cf_rules`; `spark` has `cs_alerts` and `cs_stopped`.
 - `kpis.edge_blocked` (IPs blocked at Cloudflare now) is `null` when `CF_BLOCK` is off.
 - A source with `enabled: false` should render as a dim/off status light; `enabled && !ok` as a warning (amber/red).
 
@@ -282,6 +284,43 @@ Everything known about one IP (the info card). `404` if the IP has never been se
 - `http` and `cloudflare` are `null` when that source is not configured.
 - `geo` may be `null` (private address or no GeoIP database).
 
+- `crowdsec` is `null` when CrowdSec isn't configured, otherwise `{"alerts": [...], "total", "active_until", "listing": {"reason", "origin", "until"} | null, "stopped", "allowlists": [names]}`. `cf_rule` is the Cloudflare IP access rule for the address (an item of [`/api/cf-rules`](#get-apicf-rules)) or `null`.
+
+## `GET /api/ip/{ip}/report`
+The last 7 days of one IP as text for AbuseIPDB: `{"text": "…", "categories": [{"id": 21, "name": "Web App Attack"}]}`. Site names, private addresses and `IGNORE_IPS` are masked. `404` when there is nothing to report.
+
+## `GET /api/alerts`
+CrowdSec's alerts. Parameters: `range`, `q`, `scenario` (full name), `state` (`all`, `active`, `ended`, `recorded`), `country`, `limit`, `offset`.
+```json
+{
+  "range": "24h", "since": 1797413600, "total": 1,
+  "items": [
+    {"id": 7, "ts": 1797499000, "ip": "203.0.113.24", "scope": "Ip", "value": "203.0.113.24", "cc": "US", "country": "United States",
+     "scenario": "crowdsecurity/http-probing", "attack_type": "Web scanning", "message": "…", "events": 11, "target": "app.example.com",
+     "origin": "crowdsec", "until": 1797513400, "state": "active",
+     "requests": [{"ts": 1797498990, "method": "GET", "host": "app.example.com", "path": "/.env", "status": "403", "ua": "curl/8"}]}
+  ],
+  "facets": {"scenarios": [{"name": "crowdsecurity/http-probing", "count": 1}], "countries": [{"cc": "US", "country": "United States", "count": 1}]}
+}
+```
+`state` is `active`, `ended`, `recorded` (no decision was made) or `simulated`.
+
+## `GET /api/cf-rules`
+Cloudflare's IP access rules and custom rules.
+```json
+{
+  "enabled": true, "checked": 1797499000, "error": null, "zones": 1, "leftovers": 1,
+  "items": [
+    {"id": "…", "zone": "example.com", "target": "ip", "value": "203.0.113.24", "ip": "203.0.113.24", "mode": "block",
+     "note": "Fail2Ban npm-401", "made_by": "fail2ban", "jail": "npm-401", "manual": false, "created": 1797400000,
+     "banned": false, "leftover": true, "removable": true, "cc": "US", "country": "United States"}
+  ],
+  "custom": [{"id": "…", "zone": "example.com", "name": "…", "action": "block", "expression": "…", "enabled": true}],
+  "custom_error": null
+}
+```
+`made_by` is `fail2ban`, `dashboard` or `you`.
+
 ## `GET /api/analytics?range=30d`
 ```json
 {
@@ -313,6 +352,8 @@ Everything known about one IP (the info card). `404` if the IP has never been se
 ```
 - `bucket` is 300 s for `1h`, 3600 s for `24h`, 21600 s for `7d`, and 86400 s for longer ranges. `timeline` and `new_vs_returning` have one entry per bucket, empty buckets included.
 - `heatmap.cells` are `[weekday, hour, count]`, with weekday `0` = Monday, counted in the server's time zone `tz`. `count` is bans plus failed attempts.
+- `crowdsec` (or `null`): `engine`, `alerts`, `active`, `listed`, `stopped`, `allowlists`, `scenarios`, `targets`, `stopped_ips` and `list_reasons`. `timeline` entries also have `cs_alerts` and `cs_stopped`.
+- With `full=true` the lists below are complete.
 - Lists are capped at 15 entries (top_paths/top_user_agents at 20). The `top_paths`, `top_user_agents`, `http_status`, `cf_*` lists are empty when the source is off.
 
 ## `GET /api/jails`
@@ -331,10 +372,11 @@ Everything known about one IP (the info card). `404` if the IP has never been se
 ## `POST /api/ip/{ip}/unban`
 Body `{"jail": "sshd"}`, or `{"jail": null}` to unban from every jail.
 `200 {"ok": true, "message": "Unbanned 203.0.113.24 from sshd"}`.
+CrowdSec's decision on the IP is deleted too, unless a CrowdSec jail still holds it; `crowdsec_cleared` is how many.
 Errors: `400` bad IP or jail, `403` not allowed (no login or not logged in), `503` socket unavailable.
 
 ## `POST /api/ban`
-Body `{"ip": "203.0.113.24", "jail": "sshd"}` → `200 {"ok": true, "message": "Banned 203.0.113.24 in sshd"}`. Same errors as unban.
+Body `{"ip": "203.0.113.24", "jail": "sshd"}` → `200 {"ok": true, "jail": "sshd", "cloudflare": false, "message": "Banned 203.0.113.24 in sshd"}`. Without `jail` it uses the first of the IP card's `ban_options` (`[{"jail", "bantime", "cloudflare"}]`), which prefers jails that also block at Cloudflare. With `"permanent": true` the ban stays until it is lifted through the API, and `jail` defaults to the card's `ban_forever`. Same errors as unban.
 
 ## `POST /api/ip/{ip}/cf-block`
 Blocks the IP at Cloudflare by hand until it is unblocked by hand. No body.
@@ -343,6 +385,12 @@ Errors: `400` bad IP, or an address that is never blocked; `403` no login or not
 
 ## `POST /api/ip/{ip}/cf-unblock`
 Removes a block made by hand. If fail2ban still bans the IP and `CF_BLOCK=auto`, the block stays until the ban ends: `200 {"ok": true, "removed": 0, "kept": true, "jail": "sshd", "message": "…"}`. Otherwise `200 {"ok": true, "removed": 2, "kept": false, …}`. Same errors as `cf-block`.
+
+## `POST /api/ip/{ip}/cs-clear`
+Deletes CrowdSec's decisions on the IP. No body. `200 {"ok": true, "count": 1, "message": "…"}`. Errors: `403` no login, `502` CrowdSec refused, `503` not configured.
+
+## `POST /api/cf-rules/{id}/remove`
+Deletes one listed Cloudflare IP access rule. No body. `200 {"ok": true, "message": "…"}`. Errors: `403` no login, `404` no such rule, `502` Cloudflare refused.
 
 ## `GET /api/stream` (Server-Sent Events)
 - On connect: `event: hello` with `{"seq": 42}`.

@@ -173,10 +173,47 @@ To check it worked, hover over the **NPM** light. After 50 or so requests from t
 Blocks and challenges at Cloudflare's edge show up as violet dots. The Free plan works.
 
 1. In the Cloudflare dashboard go to **My Profile › API Tokens › Create Token › Create Custom Token**.
-2. Give it the permission **Zone › Analytics › Read** and, under Zone Resources, the zones you want.
+2. Give it the permissions **Zone › Analytics › Read** and **Zone › Firewall Services › Edit** and, under Zone Resources, the zones you want.
 3. Put the token in `CF_API_TOKEN` and the zone IDs (on each domain's Overview page) in `CF_ZONE_IDS`, comma-separated.
 
 The dashboard fetches up to the last 24 hours on first start (as far back as your plan keeps), then polls every 2 minutes. If the CF light stays amber, its tooltip shows Cloudflare's error message.
+
+The same token fills **THREATS › CLOUDFLARE** with every IP access rule and custom rule in those zones. A rule marked **LEFTOVER** was made for a ban that has since ended; **REMOVE** (with a login) deletes it. If the custom rules say they can't be shown, add **Zone › Zone WAF › Read** to the token. This works with `CF_BLOCK` off.
+
+### CrowdSec
+
+The dashboard can show everything the CrowdSec web UI shows, so you don't need to run both.
+
+1. **The login.** The dashboard signs in to CrowdSec as a "machine". If you ran a CrowdSec web UI, you already have one: the `AGENT_USERNAME` and `AGENT_PASSWORD` on the `crowdsec` container. Otherwise make one with a password of your own:
+
+   ```bash
+   docker exec crowdsec cscli machines add crowdsec-web-ui --password 'a-long-random-password' -f /dev/null
+   ```
+
+2. **The network.** Find the name of the Docker network CrowdSec is on:
+
+   ```bash
+   docker inspect crowdsec --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}'
+   ```
+
+3. **`.env`:**
+
+   ```ini
+   CROWDSEC_URL=http://crowdsec:8080
+   CROWDSEC_USER=crowdsec-web-ui
+   CROWDSEC_PASSWORD=a-long-random-password
+   CROWDSEC_NETWORK=crowdsec_default
+   ```
+
+4. **`docker-compose.yml`:** remove the `#` from the `networks:` lines (both places), then run `docker compose up -d`.
+
+The **CROWDSEC** light turns green. If it stays amber, its tooltip says why: `login refused` means the name or password is wrong, `cannot connect` means the network or address is.
+
+**Engine health** comes from CrowdSec's metrics on port 6060. If the CROWDSEC panel in ANALYTICS says there are none, CrowdSec only offers them to itself: set `listen_addr: 0.0.0.0` under `prometheus:` in its `config.yaml`. Don't publish that port to the internet.
+
+**Removing the web UI:** once the light is green, delete the web UI's service from its compose file. Keep `AGENT_USERNAME` and `AGENT_PASSWORD` on the `crowdsec` service, because the dashboard signs in with them.
+
+**Unbanning** in the dashboard also lifts CrowdSec's decision on that IP. **Blocklist hits** counts requests NPM answered with 403 while the visitor was on the community blocklist, so it needs NPM's logs and something that blocks the list there.
 
 ### Blocking banned IPs at Cloudflare
 

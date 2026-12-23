@@ -315,7 +315,7 @@ def test_npm_cloudflare_share_ignores_lan_clients(tmp_path):
     logs = tmp_path / "logs"
     logs.mkdir()
     line = ('[17/Dec/2026:13:05:10 +1100] - 401 401 - POST https ha.example.com "/auth/login" [Client {ip}] '
-            '[Length 12] [Gzip -] [Sent-to 192.168.1.5] "curl/8" "-"')
+            '[Length 12] [Gzip -] [Sent-to 192.168.10.20] "curl/8" "-"')
     rows = [line.format(ip="192.168.1.20")] * 400 + [line.format(ip="172.70.9.9")] * 60
     (logs / "proxy-host-1_access.log").write_text("\n".join(rows) + "\n")
     npm = NPMLogs(Database(tmp_path / "d.db"), logs)

@@ -187,6 +187,20 @@ class AccessRulesAPI:
     def delete(self, scope: tuple[str, str], rule_id: str) -> None:
         self._call("DELETE", f"{self._path(scope)}/{urllib.parse.quote(str(rule_id), safe='')}")
 
+    def zone_name(self, zone: str) -> str | None:
+        return (self._call("GET", f"zones/{urllib.parse.quote(zone, safe='')}").get("result") or {}).get("name")
+
+    def custom_rules(self, zone: str) -> list[dict]:
+        """The zone's custom (WAF) rules. A zone that never had one answers 404."""
+        try:
+            payload = self._call("GET", f"zones/{urllib.parse.quote(zone, safe='')}"
+                                        "/rulesets/phases/http_request_firewall_custom/entrypoint")
+        except CloudflareAPIError as exc:
+            if exc.not_found:
+                return []
+            raise
+        return [r for r in (payload.get("result") or {}).get("rules") or [] if isinstance(r, dict)]
+
 
 class MemoryAccessRules:
     """An in-memory stand-in for Cloudflare, used by demo mode."""
@@ -210,7 +224,8 @@ class MemoryAccessRules:
                 raise CloudflareAPIError("firewallaccessrules.api.duplicate_of_existing", 400, (10009,))
             self._n += 1
             rule = {"id": f"demo{self._n:06d}", "mode": mode, "notes": note,
-                    "configuration": {"target": target_for(ip), "value": ip}}
+                    "configuration": {"target": target_for(ip), "value": ip},
+                    "created_on": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
             self.rules[(scope, rule["id"])] = rule
             return dict(rule)
 
@@ -218,6 +233,15 @@ class MemoryAccessRules:
         with self._lock:
             if self.rules.pop((scope, rule_id), None) is None:
                 raise CloudflareAPIError("Rule not found", 404)
+
+    def zone_name(self, zone):
+        return {"demo-zone-1": "example.com", "demo-zone-2": "example.net"}.get(zone)
+
+    def custom_rules(self, zone):
+        if zone != "demo-zone-1":
+            return []
+        return [{"id": "demo-custom", "action": "managed_challenge", "description": "Challenge logins from abroad",
+                 "expression": '(http.request.uri.path contains "/login" and ip.geoip.country ne "GB")', "enabled": True}]
 
 
 class EdgeBlocker:
@@ -569,6 +593,16 @@ class EdgeBlocker:
         if self.notify:
             self.notify({"edge": 1})
         return {"removed": removed, "kept": False, "error": self.errors.get(ip)}
+
+    def forget_manual(self, ip: str) -> None:
+        """Stop keeping a hand-made block, after its rule was removed from the rule list."""
+        with self.db.write() as w:
+            w.execute("DELETE FROM cf_manual WHERE ip = ?", (ip,))
+
+    def resync(self) -> None:
+        """Compare with Cloudflare on the next pass instead of waiting for the usual interval."""
+        self._next_sync = 0.0
+        self._wake.set()
 
     # ── read side ────────────────────────────────────────────
     def blocked_ips(self) -> set[str]:

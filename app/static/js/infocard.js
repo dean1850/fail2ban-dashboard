@@ -1,17 +1,18 @@
 // Right-side info card (drawer) for a single IP.
 import { get, post } from './api.js';
-import { patchHash, emit } from './state.js';
-import { h, $, flag, fmtNum, fmtTime, agoEl, cdEl, ago, plural } from './util.js';
+import { patchHash, emit, state } from './state.js';
+import { h, $, flag, fmtNum, fmtTime, agoEl, cdEl, plural, scenarioEl, copyText } from './util.js';
 import { toast, confirmDialog } from './toast.js';
 import { miniActivity, C } from './charts.js';
+import { alertState, madeBy, removeRule, MODE_NAMES } from './rules.js';
 
 let cur = null, seq = 0, lastFocus = null;
 export const isOpen = () => !!cur;
 export const currentIp = () => cur;
 
 const drawer = () => $('#drawer');
-const TL = { ban: ['■', 'ban'], unban: ['□', 'ok'], increase: ['▲', 'inc'], restore: ['↺', 'ban'], repeal: ['✕', 'ok'], found: ['!', 'fail'], http: ['⇄', 'http'], cf: ['☁', 'edge'], 'edge-block': ['⊘', 'edge'], 'edge-unblock': ['○', 'ok'] };
-const TL_LABEL = { 'edge-block': 'CF BLOCK', 'edge-unblock': 'CF UNBLOCK' };
+const TL = { ban: ['■', 'ban'], unban: ['□', 'ok'], increase: ['▲', 'inc'], restore: ['↺', 'ban'], repeal: ['✕', 'ok'], found: ['!', 'fail'], http: ['⇄', 'http'], cf: ['☁', 'edge'], alert: ['◆', 'ok'], 'edge-block': ['⊘', 'edge'], 'edge-unblock': ['○', 'ok'] };
+const TL_LABEL = { 'edge-block': 'CF BLOCK', 'edge-unblock': 'CF UNBLOCK', alert: 'CROWDSEC' };
 
 export async function openIp(ip, { updateHash = true } = {}) {
   if (!ip) return;
@@ -45,14 +46,8 @@ function shell(ip, body, d) {
       h('button', { class: 'btn icon', 'aria-label': 'Close', onclick: () => closeCard() }, '✕')),
     h('div', { class: 'dr-body' }, body));
 }
-function copy(text, btn) {
-  const done = () => { btn.textContent = '✔'; setTimeout(() => (btn.textContent = '⧉'), 1200); };
-  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
-  else fallbackCopy(text, done);
-}
-function fallbackCopy(text, done) {
-  const t = h('textarea', { style: { position: 'fixed', opacity: 0 } }); t.value = text; document.body.append(t); t.select();
-  try { document.execCommand('copy'); done(); } catch { /* ignore */ } t.remove();
+async function copy(text, btn) {
+  if (await copyText(text)) { btn.textContent = '✔'; setTimeout(() => (btn.textContent = '⧉'), 1200); }
 }
 
 function statusLine(d) {
@@ -83,46 +78,133 @@ async function load() {
 }
 
 const kv = (k, v) => h('div', { class: 'kv' }, h('span', null, k), h('b', null, v ?? '–'));
-const sect = (title, ...kids) => h('section', { class: 'dr-sec' }, h('h3', { class: 'dr-t' }, title), ...kids);
+
+// Details stay closed until clicked; the choice is remembered, and survives live refreshes of the card.
+const openSects = new Set((() => { try { return JSON.parse(localStorage.getItem('f2b_card') || '[]'); } catch { return []; } })());
+function sect(id, title, count, build) {
+  const host = h('div', { class: 'fold-b' });
+  const fill = () => { if (!host.childNodes.length) host.append(...[build()].flat(Infinity).filter(Boolean)); };
+  const el = h('details', { class: 'dr-sec fold', open: openSects.has(id) }, h('summary', { class: 'dr-t' }, title, count != null ? h('b', { class: 'mono' }, count) : null), host);
+  el.addEventListener('toggle', () => {
+    if (el.open) { openSects.add(id); fill(); } else openSects.delete(id);
+    localStorage.setItem('f2b_card', JSON.stringify([...openSects]));
+  });
+  if (el.open) fill();
+  return el;
+}
 
 function body(d) {
-  const g = d.geo || {};
+  const g = d.geo || {}, s = d.stats || {}, cs = d.crowdsec;
   const out = [];
   if (d.is_cloudflare) out.push(h('div', { class: 'callout warn' }, '⚠ This IP belongs to Cloudflare. Your apps are logging the proxy address instead of the real visitor. Banning it would block everyone using that edge node.'));
   if (d.is_private) out.push(h('div', { class: 'callout' }, 'Private / local address.'));
+  out.push(summary(d), blockedBy(d), actions(d));
+  if (cs?.total || cs?.listing || cs?.allowlists?.length) out.push(sect('crowdsec', 'CROWDSEC', fmtNum(cs.total), () => crowdsecSection(cs)));
+  if (d.http) out.push(sect('http', 'REQUESTS', fmtNum(d.http.total), () => httpSection(d.http)));
+  out.push(sect('timeline', 'TIMELINE', fmtNum(d.timeline?.length || 0), () => timeline(d.timeline)));
+  out.push(sect('jails', 'JAILS', fmtNum(d.jails?.length || 0), () => [jailsSection(d),
+    h('div', { class: 'act-host' }, ((host) => { setTimeout(() => miniActivity(host, d.activity)); return host; })(h('div', { class: 'act-host' }))),
+    h('div', { class: 'legend inline' }, h('span', null, h('i', { style: { background: C.ban } }), 'bans'), h('span', null, h('i', { style: { background: C.fail } }), 'failures'), h('span', { class: 'dim' }, 'last 30 days'))]));
+  if (d.edge?.enabled || d.cf_rule || d.cloudflare) out.push(sect('cloudflare', 'CLOUDFLARE', d.cloudflare ? fmtNum(d.cloudflare.total) : null, () => [
+    d.cf_rule ? ruleSection(d) : null, d.edge?.enabled ? edgeSection(d) : null, d.cloudflare ? cfSection(d.cloudflare) : null]));
   const rd = d.rdns ? d.rdns : ({ pending: 'lookup pending…', none: 'no PTR record', disabled: 'disabled' }[d.rdns_status] || '–');
-  out.push(sect('LOCATION', h('div', { class: 'kvs' },
+  out.push(sect('location', 'LOCATION & NETWORK', null, () => h('div', { class: 'kvs' },
     kv('Country', g.country ? [flag(g.cc), ' ', g.country] : '–'), kv('Region', g.region), kv('City', g.city), kv('Continent', g.continent),
     kv('Coordinates', g.lat != null ? h('span', { class: 'mono' }, `${(+g.lat).toFixed(2)}, ${(+g.lon).toFixed(2)}`) : '–'),
     kv('ASN', d.asn ? h('span', { class: 'mono' }, 'AS' + d.asn) : '–'), kv('Organisation', d.as_org),
-    kv('Reverse DNS', h('span', { class: 'mono wrap' }, rd, d.rdns && d.rdns_status && d.rdns_status !== 'ok' ? ` (${d.rdns_status})` : '')))));
-  const s = d.stats || {};
-  out.push(sect('STATS', h('div', { class: 'stat-grid' },
-    ...[['Bans', s.bans, C.ban], ['Failures', s.failures, C.fail], ['Escalations', s.escalations, null], ['Unbans', s.unbans, C.ok],
-      ['CF events', s.cf_events, C.edge], ['HTTP req', s.http_requests, null]].map(([l, v, c]) => h('div', { class: 'stat' }, h('b', { class: 'mono', style: c ? { color: c } : null }, fmtNum(v)), h('span', null, l)))),
-    h('div', { class: 'kvs two' }, kv('First seen', s.first_seen ? [fmtTime(s.first_seen), ' ', h('small', null, '(', agoEl(s.first_seen), ')')] : '–'), kv('Last seen', s.last_seen ? [fmtTime(s.last_seen), ' ', h('small', null, '(', agoEl(s.last_seen), ')')] : '–'))));
-  out.push(jailsSection(d));
-  if (d.can_control && d.jails_available?.length) out.push(banControl(d));
-  if (d.edge?.enabled) out.push(edgeSection(d));
-  else if (d.active && d.edge?.f2b_action_jails?.length) {
-    const unban = {
-      fixed: ' Unbanning removes it there too.',
-      off: ' Its unban is switched off, so unbanning leaves the rule at Cloudflare.',
-      unfiltered: " Its unban is fail2ban 1.1.0's, which can delete the wrong rule at Cloudflare: see the setup guide.",
-    }[d.edge.f2b_action_unban] || '';
-    out.push(h('div', { class: 'callout' }, `fail2ban's own Cloudflare action in ${d.edge.f2b_action_jails.join(', ')} copies this ban to Cloudflare, so requests through Cloudflare's proxy are stopped there.${unban}`));
-  }
-  else if (d.active && d.edge?.cloudflare_events) out.push(h('div', { class: 'callout' }, "This ban is in your server's firewall only. Requests that come through Cloudflare's proxy arrive from Cloudflare's addresses, so they still reach your server. Set CF_BLOCK=auto to block banned IPs at Cloudflare too."));
-  out.push(sect('ACTIVITY', h('div', { class: 'act-chart', ref: null }, ((host) => { setTimeout(() => miniActivity(host, d.activity)); return host; })(h('div', { class: 'act-host' }))),
-    h('div', { class: 'legend inline' }, h('span', null, h('i', { style: { background: C.ban } }), 'bans'), h('span', null, h('i', { style: { background: C.fail } }), 'failures'))));
-  out.push(sect('TIMELINE', timeline(d.timeline)));
-  if (d.http) out.push(httpSection(d.http));
-  if (d.cloudflare) out.push(cfSection(d.cloudflare));
+    kv('Reverse DNS', h('span', { class: 'mono wrap' }, rd, d.rdns && d.rdns_status && d.rdns_status !== 'ok' ? ` (${d.rdns_status})` : '')),
+    kv('First seen', s.first_seen ? fmtTime(s.first_seen) : '–'), kv('Last seen', s.last_seen ? fmtTime(s.last_seen) : '–'),
+    kv('Unbans', fmtNum(s.unbans)), kv('Longer bans', fmtNum(s.escalations)))));
   const L = d.links || {};
   const names = { abuseipdb: 'AbuseIPDB', shodan: 'Shodan', virustotal: 'VirusTotal', ipinfo: 'ipinfo' };
-  out.push(sect('LOOKUP', h('div', { class: 'links' }, Object.keys(names).filter((k) => typeof L[k] === 'string' && L[k].startsWith('https://')).map((k) =>
-    h('a', { class: 'btn ghost', href: L[k], target: '_blank', rel: 'noopener noreferrer' }, names[k], ' ↗')))));
+  out.push(h('div', { class: 'links' }, Object.keys(names).filter((k) => typeof L[k] === 'string' && L[k].startsWith('https://')).map((k) =>
+    h('a', { class: 'btn ghost sm', href: L[k], target: '_blank', rel: 'noopener noreferrer' }, names[k], ' ↗'))));
   return out;
+}
+
+/* ---- the part that's always open: who, what, and where it is blocked ---- */
+function summary(d) {
+  const g = d.geo || {}, s = d.stats || {};
+  const types = [...new Set([...(d.crowdsec?.alerts || []).map((a) => a.attack_type), ...(d.jails || []).map((j) => j.attack_type)])].filter((t) => t && t !== 'Other');
+  const did = [s.http_requests ? plural(s.http_requests, 'request') : null, plural(s.failures, 'failure'), plural(s.bans, 'ban'), s.cf_events ? plural(s.cf_events, 'Cloudflare event') : null].filter(Boolean);
+  return h('section', { class: 'dr-sum' },
+    h('div', { class: 'who' }, [g.city, g.country].filter(Boolean).join(', ') || 'Unknown location', d.as_org ? h('span', { class: 'dim' }, ` · ${d.as_org}`) : null),
+    d.rdns ? h('div', { class: 'dim mono wrap' }, d.rdns) : null,
+    h('div', { class: 'did' }, types.slice(0, 4).map((t) => h('span', { class: 'pill cy' }, t)), did.join(' · ')),
+    s.last_seen ? h('div', { class: 'dim' }, 'Last seen ', agoEl(s.last_seen)) : null);
+}
+
+function blockedBy(d) {
+  const act = d.bans_active || [], cs = d.crowdsec, rule = d.cf_rule, e = d.edge || {};
+  const row = (name, on, text, btn) => h('div', { class: 'bl-row' + (on ? ' on' : '') }, h('i', { class: 'dot ' + (on ? 'on' : '') }), h('b', null, name), h('span', { class: 'bl-t' }, text), btn);
+  const rows = [row('fail2ban', act.length > 0, act.length ? act.map((b, i) => [i ? ', ' : '', b.jail, ' ', b.permanent ? 'permanently' : b.until ? cdEl(b.until) : '']) : 'not banned')];
+  if (cs) {
+    const parts = [];
+    if (cs.active_until) parts.push(['banned ', cdEl(cs.active_until)]);
+    if (cs.listing) parts.push(['on the community blocklist', cs.listing.reason ? ` (${cs.listing.reason})` : '']);
+    if (cs.allowlists?.length) parts.push('on an allowlist');
+    // UNBAN clears CrowdSec too; without a fail2ban ban it needs its own button
+    const btn = parts.length && !act.length && (cs.active_until || cs.listing) && state.session?.can_write ? h('button', { class: 'btn sm danger-o', onclick: () => doClear(d) }, 'CLEAR') : null;
+    rows.push(row('CrowdSec', !!(cs.active_until || cs.listing), parts.length ? parts.map((p, i) => [i ? ' · ' : '', p]) : 'no active decision', btn));
+  }
+  if (rule || e.enabled || e.cloudflare_events) {
+    const on = rule ? rule.mode !== 'whitelist' : !!e.blocked;
+    const text = rule ? `${MODE_NAMES[rule.mode] || rule.mode} rule${rule.leftover ? ', left over from an ended ban' : ''}` : e.blocked ? 'blocked' : e.pending ? 'adding the block…' : act.length && e.f2b_action_jails?.length ? 'rule is being added by fail2ban' : 'no rule';
+    rows.push(row('Cloudflare', on, text));
+  }
+  const notes = [];
+  if (act.length && { off: 1, unfiltered: 1 }[e.f2b_action_unban]) notes.push(e.f2b_action_unban === 'off' ? "fail2ban's Cloudflare action has its unban switched off, so unbanning leaves the rule at Cloudflare." : "fail2ban's Cloudflare action is version 1.1.0's, whose unban can delete the wrong rule: see the setup guide.");
+  if (act.length && !e.enabled && !rule && e.cloudflare_events && !e.f2b_action_jails?.length) notes.push("This ban is only in your server's firewall, which visitors coming through Cloudflare bypass. Set CF_BLOCK=auto to block them there too.");
+  return h('section', { class: 'dr-sum' }, h('h3', { class: 'dr-t' }, 'BLOCKED BY'), h('div', { class: 'bl' }, rows), notes.map((n) => h('div', { class: 'callout' }, n)));
+}
+
+function actions(d) {
+  return h('div', { class: 'dr-act' },
+    canBan(d) ? h('button', { class: 'btn danger', onclick: () => doBan(d) }, 'BAN') : null,
+    d.can_control && d.ban_forever && !d.bans_active?.some((b) => b.permanent) ? h('button', { class: 'btn danger', onclick: () => doBanForever(d) }, 'BAN PERMANENTLY') : null,
+    d.can_control && d.bans_active?.length ? h('button', { class: 'btn danger-o', onclick: () => doUnban(d.ip, null) }, 'UNBAN') : null,
+    h('button', { class: 'btn', onclick: () => showReport(d) }, 'COPY REPORT'));
+}
+
+async function showReport(d) {
+  let r;
+  try { r = await get(`api/ip/${encodeURIComponent(d.ip)}/report`); } catch (e) { return toast(e.message, { kind: 'info', title: 'No report' }); }
+  const box = h('textarea', { class: 'report mono', readonly: true, rows: 14, 'aria-label': 'Report text' });
+  box.value = r.text;
+  await confirmDialog({ title: 'Report to AbuseIPDB', confirmText: 'Copy text', cancelText: 'Close',
+    body: [box, h('div', { class: 'dim' }, 'Tick these categories: ', h('b', null, r.categories.map((c) => c.name).join(', '))),
+      h('div', { class: 'dim' }, 'Your domains and addresses are masked. Reports are public, so have a quick look before you paste. ',
+        h('a', { href: 'https://www.abuseipdb.com/report?ip=' + encodeURIComponent(d.ip), target: '_blank', rel: 'noopener noreferrer' }, 'Open the report form ↗'))],
+    onConfirm: async (btn) => {
+      if (await copyText(r.text)) { btn.textContent = 'Copied ✔'; setTimeout(() => (btn.textContent = 'Copy text'), 1500); } else { box.select(); btn.textContent = 'Press Ctrl+C'; }
+    } });
+}
+
+async function doClear(d) {
+  const ok = await confirmDialog({ title: 'Clear in CrowdSec', body: ['Lift CrowdSec\'s block on ', h('b', { class: 'mono' }, d.ip), '?', d.crowdsec.listing ? h('p', null, 'It is on the community blocklist, so a later update of that list can block it again.') : null], confirmText: 'Clear', danger: true });
+  if (!ok) return;
+  try { const r = await post(`api/ip/${encodeURIComponent(d.ip)}/cs-clear`, {}); toast(r.message, { kind: 'ok' }); after(); } catch (e) { toast(e.message, { kind: 'err', title: 'Clear failed' }); }
+}
+
+function crowdsecSection(cs) {
+  const kids = [];
+  if (cs.listing) kids.push(h('div', { class: 'dim' }, 'On the community blocklist', cs.listing.reason ? ` for ${cs.listing.reason}` : '', cs.stopped ? ` · ${plural(cs.stopped, 'request')} stopped` : ''));
+  else if (cs.stopped) kids.push(h('div', { class: 'dim' }, `${plural(cs.stopped, 'request')} stopped by the community blocklist`));
+  if (cs.allowlists?.length) kids.push(h('div', { class: 'dim' }, 'Allowlist: ' + cs.allowlists.join(', ')));
+  for (const a of cs.alerts) {
+    kids.push(h('div', { class: 'al' }, h('div', { class: 'al-h' }, h('b', null, scenarioEl(a.scenario)), alertState(a), h('span', { class: 'dim tl-t' }, agoEl(a.ts))),
+      h('div', { class: 'dim' }, `${plural(a.events, 'event')}${a.target ? ' on ' + a.target : ''}`),
+      a.requests.length ? h('div', { class: 'mono al-r' }, a.requests.slice(0, 12).map((r) => h('div', { class: 'wrap' }, `${r.method || ''} ${r.path || '/'} `, h('span', { class: 'st ' + sCls(r.status) }, r.status || ''))),
+        a.requests.length > 12 ? h('div', { class: 'dim' }, `+${a.requests.length - 12} more`) : null) : null));
+  }
+  return kids;
+}
+
+function ruleSection(d) {
+  const r = d.cf_rule;
+  return h('div', { class: 'bl-rule' }, h('div', null, h('span', { class: 'badge edge' }, (MODE_NAMES[r.mode] || r.mode).toUpperCase()), ' ', madeBy(r), r.created ? [' · added ', agoEl(r.created)] : null),
+    r.note ? h('div', { class: 'dim mono wrap' }, r.note) : null,
+    r.removable && state.session?.can_write ? h('button', { class: 'btn sm danger-o', onclick: async () => { if (await removeRule(r)) after(); } }, 'REMOVE RULE') : null);
 }
 
 function jailsSection(d) {
@@ -138,12 +220,9 @@ function jailsSection(d) {
       a ? h('div', { class: 'jail-act' }, a.permanent ? h('span', { class: 'badge ban' }, 'PERMANENT') : h('span', { class: 'badge ban' }, cdEl(a.until)),
         ctl ? h('button', { class: 'btn sm danger-o', onclick: () => doUnban(d.ip, r.jail) }, 'UNBAN') : null) : null);
   });
-  const anyActive = act.size > 0;
-  return sect('JAILS', list.length ? list : h('div', { class: 'dim' }, 'No jail activity recorded.'),
-    ctl && anyActive ? h('button', { class: 'btn danger-o', onclick: () => doUnban(d.ip, null) }, 'UNBAN EVERYWHERE') : null);
+  return list.length ? list : h('div', { class: 'dim' }, 'No jail activity recorded.');
 }
 
-const MODE_NAMES = { block: 'Block', managed_challenge: 'Managed challenge', js_challenge: 'JS challenge', challenge: 'Challenge', whitelist: 'Allow' };
 function edgeSection(d) {
   const e = d.edge;
   const where = e.scope === 'account' ? 'the account' : `${e.scopes} of ${plural(e.scopes_total, 'zone')}`;
@@ -172,7 +251,7 @@ function edgeSection(d) {
     if (e.manual) act.push(h('button', { class: 'btn danger-o', onclick: () => doEdge(d, false) }, 'REMOVE CLOUDFLARE BLOCK'));
     kids.push(h('div', { class: 'edge-act' }, act));
   }
-  return sect('CLOUDFLARE BLOCK', ...kids);
+  return h('div', { class: 'bl-rule' }, kids);
 }
 async function doEdge(d, block) {
   const body = block
@@ -186,17 +265,34 @@ async function doEdge(d, block) {
   } catch (e) { toast(e.message, { kind: 'err', title: block ? 'Block failed' : 'Remove failed' }); }
 }
 
-function banControl(d) {
-  const sel = h('select', { 'aria-label': 'Jail' }, d.jails_available.map((j) => h('option', { value: j }, j)));
-  return sect('BAN THIS IP', h('div', { class: 'ban-ctl' }, sel, h('button', { class: 'btn danger', onclick: async () => {
-    const jail = sel.value;
-    const ok = await confirmDialog({ title: 'Ban IP', body: [`Ban `, h('b', { class: 'mono' }, d.ip), ' in jail ', h('b', null, jail), '?', d.is_cloudflare ? h('p', { class: 'warn-t' }, 'Warning: this is a Cloudflare IP.') : null], confirmText: 'Ban', danger: true });
-    if (!ok) return;
-    try { const r = await post('api/ban', { ip: d.ip, jail }); toast(r.message || 'Banned', { kind: 'ok' }); after(); } catch (e) { toast(e.message, { kind: 'err', title: 'Ban failed' }); }
-  } }, 'BAN')));
+// Offered while something is still missing: no ban at all, or a ban that Cloudflare doesn't know about.
+function canBan(d) {
+  const opts = d.ban_options || [], act = (d.bans_active || []).map((b) => b.jail);
+  if (!d.can_control || !opts.length) return false;
+  const atCf = !!d.cf_rule || !!d.edge?.blocked || opts.some((o) => o.cloudflare && act.includes(o.jail));
+  return !act.length || (opts[0].cloudflare && !atCf);
+}
+const span = (s) => (s % 86400 === 0 ? plural(s / 86400, 'day') : s % 3600 === 0 ? plural(s / 3600, 'hour') : plural(Math.round(s / 60), 'minute'));
+const lasts = (o) => (o.bantime == null ? "for the jail's usual time" : o.bantime < 0 ? 'until you unban it' : `for ${span(o.bantime)}, or longer for a repeat offender`);
+const banWarning = (d) => (d.is_cloudflare ? h('p', { class: 'warn-t' }, 'Warning: this is a Cloudflare IP. Banning it can block many visitors.') : d.is_private ? h('p', { class: 'warn-t' }, 'Warning: this is an address on your own network.') : null);
+async function doBanForever(d) {
+  const o = d.ban_forever;
+  const ok = await confirmDialog({ title: 'Ban permanently', body: ['Ban ', h('b', { class: 'mono' }, d.ip), ' for good?', h('p', { class: 'dim' }, `${o.cloudflare ? 'Blocks it in fail2ban and at Cloudflare' : 'Blocks it in fail2ban only: no jail has a Cloudflare action'}, until you press UNBAN.`), banWarning(d)], confirmText: 'Ban permanently', danger: true });
+  if (!ok) return;
+  try { const r = await post('api/ban', { ip: d.ip, permanent: true }); toast(r.message, { kind: 'ok' }); after(); } catch (e) { toast(e.message, { kind: 'err', title: 'Ban failed' }); }
+}
+async function doBan(d) {
+  const opts = d.ban_options, note = h('p', { class: 'dim' });
+  const sel = h('select', { 'aria-label': 'Jail', onchange: () => show() }, opts.map((o) => h('option', { value: o.jail }, o.jail + (o.cloudflare ? ' (+ Cloudflare)' : ''))));
+  const show = () => { const o = opts.find((x) => x.jail === sel.value); note.textContent = `${o.cloudflare ? 'Blocks it in fail2ban and at Cloudflare' : 'Blocks it in fail2ban only: this jail has no Cloudflare action'}, ${lasts(o)}.`; };
+  show();
+  const ok = await confirmDialog({ title: 'Ban IP', body: ['Ban ', h('b', { class: 'mono' }, d.ip), '?', note, h('div', { class: 'ban-ctl' }, h('span', { class: 'dim' }, 'Jail'), sel),
+    banWarning(d)], confirmText: 'Ban', danger: true });
+  if (!ok) return;
+  try { const r = await post('api/ban', { ip: d.ip, jail: sel.value }); toast(r.message || 'Banned', { kind: 'ok' }); after(); } catch (e) { toast(e.message, { kind: 'err', title: 'Ban failed' }); }
 }
 async function doUnban(ip, jail) {
-  const ok = await confirmDialog({ title: jail ? 'Unban IP' : 'Unban everywhere', body: ['Remove ban on ', h('b', { class: 'mono' }, ip), jail ? [' in jail ', h('b', null, jail)] : ' from every jail', '?'], confirmText: 'Unban', danger: true });
+  const ok = await confirmDialog({ title: jail ? 'Unban IP' : 'Unban everywhere', body: ['Remove ban on ', h('b', { class: 'mono' }, ip), jail ? [' in jail ', h('b', null, jail)] : [' everywhere: fail2ban, Cloudflare', state.summary?.sources?.crowdsec?.enabled ? ' and CrowdSec' : ''], '?'], confirmText: 'Unban', danger: true });
   if (!ok) return;
   try { const r = await post(`api/ip/${encodeURIComponent(ip)}/unban`, { jail }); toast(r.message || 'Unbanned', { kind: 'ok' }); after(); } catch (e) { toast(e.message, { kind: 'err', title: 'Unban failed' }); }
 }
@@ -216,17 +312,16 @@ const tbl = (head, rows) => h('div', { class: 'tbl-wrap' }, h('table', { class: 
 const sCls = (s) => (s >= 500 ? 'st5' : s >= 400 ? 'st4' : s >= 300 ? 'st3' : 'st2');
 function httpSection(x) {
   const bars = (arr, key, lab) => (arr || []).length ? h('div', { class: 'mini-list' }, arr.slice(0, 6).map((r) => h('div', null, h('span', { class: 'mono wrap' }, lab ? lab(r) : r[key]), h('b', { class: 'mono' }, fmtNum(r.count))))) : h('div', { class: 'dim' }, '–');
-  return sect(`NGINX PROXY MANAGER · ${fmtNum(x.total)} requests`,
-    tbl(['Time', 'Host', 'Req', 'St'], (x.recent || []).slice(0, 15).map((r) => h('tr', null, h('td', { class: 'mono nw' }, agoEl(r.ts)), h('td', { class: 'wrap' }, r.host || '–'),
+  return [tbl(['Time', 'Host', 'Req', 'St'], (x.recent || []).slice(0, 15).map((r) => h('tr', null, h('td', { class: 'mono nw' }, agoEl(r.ts)), h('td', { class: 'wrap' }, r.host || '–'),
       h('td', { class: 'mono wrap' }, `${r.method || ''} ${r.path || ''}`), h('td', null, h('span', { class: 'st ' + sCls(r.status) }, r.status ?? '–'))))),
     h('div', { class: 'cols2' }, h('div', null, h('h4', null, 'Top paths'), bars(x.top_paths, 'path')), h('div', null, h('h4', null, 'Hosts'), bars(x.hosts, 'host'))),
-    h('div', { class: 'cols2' }, h('div', null, h('h4', null, 'User agents'), bars(x.user_agents, 'ua')), h('div', null, h('h4', null, 'Status codes'), bars(x.statuses, 'status', (r) => h('span', { class: 'st ' + sCls(r.status) }, r.status)))));
+    h('div', { class: 'cols2' }, h('div', null, h('h4', null, 'User agents'), bars(x.user_agents, 'ua')), h('div', null, h('h4', null, 'Status codes'), bars(x.statuses, 'status', (r) => h('span', { class: 'st ' + sCls(r.status) }, r.status))))];
 }
 function cfSection(x) {
-  return sect(`CLOUDFLARE EDGE · ${fmtNum(x.total)} events`,
-    h('div', { class: 'legend inline' }, (x.actions || []).map((a) => h('span', null, h('i', { style: { background: C.edge } }), `${a.action} `, h('b', { class: 'mono' }, fmtNum(a.count))))),
+  if (!x.total) return h('div', { class: 'dim' }, 'No Cloudflare events for this IP.');
+  return [h('div', { class: 'legend inline' }, (x.actions || []).map((a) => h('span', null, h('i', { style: { background: C.edge } }), `${a.action} `, h('b', { class: 'mono' }, fmtNum(a.count))))),
     tbl(['Time', 'Action', 'Source', 'Request'], (x.recent || []).slice(0, 12).map((r) => h('tr', null, h('td', { class: 'mono nw' }, agoEl(r.ts)), h('td', null, h('span', { class: 'pill edge' }, r.action || '–')),
-      h('td', { class: 'wrap' }, r.source || '–'), h('td', { class: 'mono wrap' }, `${r.method || ''} ${r.host || ''}${r.path || ''}`)))));
+      h('td', { class: 'wrap' }, r.source || '–'), h('td', { class: 'mono wrap' }, `${r.method || ''} ${r.host || ''}${r.path || ''}`))))];
 }
 
 export function initCard() {

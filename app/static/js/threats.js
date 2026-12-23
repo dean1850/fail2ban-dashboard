@@ -5,10 +5,11 @@ import { h, $, flag, fmtNum, agoEl, cdEl, fmtTime, ACTION_CLASS, debounce, csvCe
 import { C } from './charts.js';
 import { openIp } from './infocard.js';
 import { toast } from './toast.js';
+import { alertHead, alertRow, drawCloudflare } from './rules.js';
 
-const KEYS = ['view', 'country', 'type', 'service', 'jail', 'status', 'kind', 'action', 'q', 'sort', 'order'];
 const ACTIONS = [['ban', 'Ban'], ['unban', 'Unban'], ['increase', 'Increase'], ['restore', 'Restore'], ['repeal', 'Repeal'], ['found', 'Found']];
-const F = { view: 'ips', country: [], type: [], service: '', jail: '', status: 'all', kind: 'all', action: [], q: '', sort: 'last_seen', order: 'desc' };
+const F = { view: 'ips', country: [], type: [], service: '', jail: '', status: 'all', kind: 'all', action: [], scenario: '', state: 'all', q: '', sort: 'last_seen', order: 'desc' };
+const VIEWS = { ips: ['api/ips', 'IPs'], events: ['api/events', 'events'], alerts: ['api/alerts', 'alerts'], cloudflare: ['api/cf-rules', 'rules'] };
 let facets = null, items = [], total = 0, offset = 0, seq = 0, built = false, loading = false, ccNames = new Map();
 const PAGE = 100;
 
@@ -16,7 +17,8 @@ const PAGE = 100;
 function fromHash() {
   const p = parseHash().params;
   const list = (k) => (p.get(k) ? p.get(k).split(',').filter(Boolean) : []);
-  F.view = p.get('view') === 'events' ? 'events' : 'ips';
+  F.view = VIEWS[p.get('view')] ? p.get('view') : 'ips';
+  F.scenario = p.get('scenario') || ''; F.state = ['active', 'ended', 'recorded'].includes(p.get('state')) ? p.get('state') : 'all';
   F.country = list('country'); F.type = list('type'); F.action = list('action');
   F.service = p.get('service') || ''; F.jail = p.get('jail') || '';
   F.status = ['active', 'inactive'].includes(p.get('status')) ? p.get('status') : 'all';
@@ -25,7 +27,8 @@ function fromHash() {
 }
 function toHash() {
   const d = {};
-  d.view = F.view === 'events' ? 'events' : null;
+  d.view = F.view !== 'ips' ? F.view : null;
+  d.scenario = F.scenario || null; d.state = F.state !== 'all' ? F.state : null;
   d.country = F.country.join(',') || null; d.type = F.type.join(',') || null; d.action = F.action.join(',') || null;
   d.service = F.service || null; d.jail = F.jail || null; d.status = F.status !== 'all' ? F.status : null; d.kind = F.kind !== 'all' ? F.kind : null;
   d.q = F.q || null; d.sort = F.sort !== 'last_seen' ? F.sort : null; d.order = F.order !== 'desc' ? F.order : null;
@@ -34,6 +37,7 @@ function toHash() {
 function sync() { patchHash(toHash(), true); }
 
 function query(extra = {}) {
+  if (F.view === 'alerts') return { range: state.range, country: F.country.join(','), scenario: F.scenario, state: F.state, q: F.q, ...extra };
   const q = { range: state.range, country: F.country.join(','), attack_type: F.type.join(','), service: F.service, jail: F.jail, q: F.q };
   if (F.view === 'ips') Object.assign(q, { status: F.status, kind: F.kind, sort: F.sort, order: F.order });
   else q.action = F.action.join(',');
@@ -45,10 +49,18 @@ export async function refresh(more = false) {
   if (!built) build();
   const my = ++seq;
   if (!more) offset = 0;
+  showViews();
   const limit = more ? PAGE : Math.max(PAGE, items.length || PAGE);
   loading = true;
   try {
-    const d = await get(F.view === 'ips' ? 'api/ips' : 'api/events', query({ limit: more ? PAGE : Math.min(1000, limit), offset: more ? items.length : 0 }));
+    if (F.view === 'cloudflare') {
+      const d = await get('api/cf-rules');
+      if (my !== seq) return;
+      items = d.items || []; total = items.length;
+      drawFilters(); $('#th-total').textContent = `${fmtNum(total)} rules`; $('#th-more').hidden = true;
+      return drawCloudflare($('#th-table'), d, F.q, () => refresh());
+    }
+    const d = await get(VIEWS[F.view][0], query({ limit: more ? PAGE : Math.min(1000, limit), offset: more ? items.length : 0 }));
     if (my !== seq) return;
     items = more ? items.concat(d.items || []) : (d.items || []);
     total = d.total ?? items.length;
@@ -67,17 +79,22 @@ function build() {
   fromHash();
   $('#th-view').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === F.view) return;
-    F.view = b.dataset.v; items = []; sync(); setView(); refresh();
+    F.view = b.dataset.v; items = []; facets = null; F.q = ''; sync(); setView(); refresh();
   });
   $('#th-more').addEventListener('click', () => refresh(true));
   $('#th-csv').addEventListener('click', exportCsv);
   document.addEventListener('click', (e) => { if (ccOpen && !e.target.closest('.ms')) { ccOpen = false; drawFilters(); } });
   setView();
 }
-export function reloadFromHash() { fromHash(); if (built) { setView(); drawFilters(); } }
+export function reloadFromHash() { const v = F.view; fromHash(); if (v !== F.view) { items = []; facets = null; } if (built) { setView(); drawFilters(); refresh(); } }
 function setView() {
   $('#th-view').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === F.view));
   drawFilters();
+}
+// ALERTS and CLOUDFLARE only appear once their source is connected
+function showViews() {
+  const on = { alerts: sourceOn('crowdsec'), cloudflare: sourceOn('cloudflare') || state.summary?.kpis?.cf_rules != null };
+  $('#th-view').querySelectorAll('button').forEach((b) => { if (b.dataset.v in on) b.hidden = !on[b.dataset.v] && F.view !== b.dataset.v; });
 }
 function change() { sync(); items = []; refresh(); }
 const toggleIn = (arr, v) => (arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
@@ -118,23 +135,26 @@ function countryMulti() {
 
 function drawFilters() {
   const host = $('#th-filters');
-  const ips = F.view === 'ips';
+  const ips = F.view === 'ips', evs = F.view === 'events', als = F.view === 'alerts';
   const typeChips = (facets?.attack_types || []).map((t) => chip(t.name, t.count, F.type.includes(t.name), () => { F.type = toggleIn(F.type, t.name); change(); }, C.cyan));
-  F.type.filter((t) => !(facets?.attack_types || []).some((x) => x.name === t)).forEach((t) => typeChips.push(chip(t, 0, true, () => { F.type = toggleIn(F.type, t); change(); })));
-  const active = F.country.length || F.type.length || F.service || F.jail || F.q || (ips ? F.status !== 'all' || F.kind !== 'all' : F.action.length);
+  if (ips || evs) F.type.filter((t) => !(facets?.attack_types || []).some((x) => x.name === t)).forEach((t) => typeChips.push(chip(t, 0, true, () => { F.type = toggleIn(F.type, t); change(); })));
+  const active = F.country.length || F.type.length || F.service || F.jail || F.q || (ips ? F.status !== 'all' || F.kind !== 'all' : evs ? F.action.length : als && (F.scenario || F.state !== 'all'));
   const focusSearch = document.activeElement === searchEl;
-  if (!searchEl) searchEl = h('input', { type: 'search', class: 'search', placeholder: 'Search IP, host, city, ASN…', 'aria-label': 'Search', oninput: debounce((e) => { F.q = e.target.value.trim(); sync(); items = []; refresh(); }, 250) });
+  if (!searchEl) searchEl = h('input', { type: 'search', class: 'search', 'aria-label': 'Search', oninput: debounce((e) => { F.q = e.target.value.trim(); sync(); items = []; refresh(); }, 250) });
+  searchEl.placeholder = { alerts: 'Search IP, scenario, site…', cloudflare: 'Search IP, note, country…' }[F.view] || 'Search IP, host, city, ASN…';
   if (document.activeElement !== searchEl) searchEl.value = F.q;
   const search = searchEl;
-  const row1 = h('div', { class: 'f-row' }, search, countryMulti(),
-    select('Service', facets?.services, F.service, (v) => { F.service = v; change(); }), select('Jail', facets?.jails, F.jail, (v) => { F.jail = v; change(); }),
+  const row1 = h('div', { class: 'f-row' }, search, F.view === 'cloudflare' ? null : countryMulti(),
+    ips || evs ? [select('Service', facets?.services, F.service, (v) => { F.service = v; change(); }), select('Jail', facets?.jails, F.jail, (v) => { F.jail = v; change(); })] : null,
+    als ? select('Scenario', facets?.scenarios, F.scenario, (v) => { F.scenario = v; change(); }) : null,
+    als ? h('div', { class: 'f-grp' }, h('span', null, 'Result'), seg([['all', 'All'], ['active', 'Banned now'], ['ended', 'Ended'], ['recorded', 'Recorded only']], F.state, (v) => { F.state = v; change(); })) : null,
     ips ? h('div', { class: 'f-grp' }, h('span', null, 'Status'), seg([['all', 'All'], ['active', 'Active'], ['inactive', 'Expired']], F.status, (v) => { F.status = v; change(); })) : null,
     ips ? h('div', { class: 'f-grp' }, h('span', null, 'Kind'), seg([['all', 'All'], ['ban', 'Banned'], ['attempt', 'Attempts'], ...(sourceOn('cloudflare') ? [['edge', 'Edge']] : [])], F.kind, (v) => { F.kind = v; change(); })) : null,
-    active ? h('button', { class: 'btn ghost', type: 'button', onclick: () => { Object.assign(F, { country: [], type: [], service: '', jail: '', q: '', status: 'all', kind: 'all', action: [] }); change(); } }, '✕ Clear filters') : null);
+    active ? h('button', { class: 'btn ghost', type: 'button', onclick: () => { Object.assign(F, { country: [], type: [], service: '', jail: '', q: '', status: 'all', kind: 'all', action: [], scenario: '', state: 'all' }); change(); } }, '✕ Clear filters') : null);
   const row2 = h('div', { class: 'f-row chips' },
     ...F.country.map((cc) => h('button', { class: 'chip on rm', type: 'button', title: 'Remove', onclick: () => { F.country = toggleIn(F.country, cc); change(); } }, flag(cc), ccNames.get(cc) || cc, ' ✕')),
     typeChips.length ? h('span', { class: 'f-lab' }, 'ATTACK TYPE') : null, ...typeChips,
-    !ips ? [h('span', { class: 'f-lab' }, 'ACTION'), ...ACTIONS.map(([v, l]) => chip(l, null, F.action.includes(v), () => { F.action = toggleIn(F.action, v); change(); }, C.ban))] : null);
+    evs ? [h('span', { class: 'f-lab' }, 'ACTION'), ...ACTIONS.map(([v, l]) => chip(l, null, F.action.includes(v), () => { F.action = toggleIn(F.action, v); change(); }, C.ban))] : null);
   host.replaceChildren(row1, row2);
   if (focusSearch) search.focus();
 }
@@ -151,18 +171,18 @@ const where = (r) => h('span', { class: 'where' }, flag(r.cc), r.country && r.cc
 
 function drawTable(appended) {
   const t = $('#th-table');
-  const ips = F.view === 'ips';
-  $('#th-total').textContent = `${fmtNum(total)} ${ips ? 'IPs' : 'events'}`;
+  const ips = F.view === 'ips', als = F.view === 'alerts';
+  $('#th-total').textContent = `${fmtNum(total)} ${VIEWS[F.view][1]}`;
   $('#th-more').hidden = items.length >= total;
   $('#th-more').textContent = `LOAD MORE (${fmtNum(total - items.length)})`;
   const cf = sourceOn('cloudflare');
-  const head = ips
+  const head = als ? alertHead() : ips
     ? h('tr', null, th('', null), th('Country', 'country'), th('IP', 'ip'), th('City'), th('AS org'), th('Service / type'), th('Bans', 'bans'), th('Fails', 'failures'), cf ? th('Edge', 'cf_events') : null, th('Last seen', 'last_seen'), th('Ban expiry'))
     : h('tr', null, th('Time'), th('Action'), th('IP'), th('Country'), th('Service'), th('Attack type'), th('Detail'));
   const start = appended ? (t.tBodies[0]?.children.length || 0) : 0;
-  const mkRow = ips ? (r, i) => h('tr', { class: 'row-anim', style: { '--i': Math.min(i - start, 16) }, tabindex: 0, onclick: () => openIp(r.ip), onkeydown: (e) => e.key === 'Enter' && openIp(r.ip) },
+  const mkRow = als ? (r, i) => alertRow(r, Math.min(i - start, 16)) : ips ? (r, i) => h('tr', { class: 'row-anim', style: { '--i': Math.min(i - start, 16) }, tabindex: 0, onclick: () => openIp(r.ip), onkeydown: (e) => e.key === 'Enter' && openIp(r.ip) },
     h('td', null, h('span', { class: 'dot ' + (r.active ? 'on' : r.kind === 'ban' ? 'was' : ''), title: r.active ? 'Banned now' : r.kind })),
-    h('td', null, where(r)), h('td', null, h('span', { class: 'mono ip' }, r.ip), r.is_cloudflare ? h('span', { class: 'pill edge', title: 'Cloudflare IP' }, 'CF') : null, r.edge_blocked ? h('span', { class: 'pill edge-on', title: "Blocked at Cloudflare's edge" }, '⊘ EDGE') : null), h('td', { class: 'wrap' }, r.city || '–'), h('td', { class: 'wrap org' }, r.as_org || '–'),
+    h('td', null, where(r)), h('td', null, h('span', { class: 'mono ip' }, r.ip), r.is_cloudflare ? h('span', { class: 'pill edge', title: 'Cloudflare IP' }, 'CF') : null, r.edge_blocked ? h('span', { class: 'pill edge-on', title: "Blocked at Cloudflare's edge" }, '⊘ EDGE') : null, r.listed ? h('span', { class: 'pill listed', title: "On CrowdSec's community blocklist" }, 'LISTED') : null), h('td', { class: 'wrap' }, r.city || '–'), h('td', { class: 'wrap org' }, r.as_org || '–'),
     h('td', null, pills(r.services), pills(r.attack_types, 'cy')), h('td', { class: 'num mono', style: r.bans ? { color: C.ban } : null }, fmtNum(r.bans)), h('td', { class: 'num mono', style: { color: C.fail } }, fmtNum(r.failures)),
     cf ? h('td', { class: 'num mono', style: { color: C.edge } }, fmtNum(r.cf_events)) : null,
     h('td', { class: 'nw' }, agoEl(r.last_seen)), h('td', { class: 'nw' }, r.active ? (r.permanent ? h('span', { class: 'badge ban' }, 'PERMANENT') : cdEl(r.ban_end)) : '–'))
@@ -183,12 +203,13 @@ function drawTable(appended) {
 async function exportCsv() {
   const btn = $('#th-csv'); btn.disabled = true;
   try {
-    const d = await get(F.view === 'ips' ? 'api/ips' : 'api/events', query({ limit: 1000, offset: 0 }));
+    const d = await get(VIEWS[F.view][0], query({ limit: 1000, offset: 0 }));
     const rows = d.items || [];
-    const cols = F.view === 'ips'
+    const cols = F.view === 'alerts' ? ['ts', 'scenario', 'attack_type', 'ip', 'value', 'cc', 'country', 'target', 'events', 'state', 'until', 'message']
+      : F.view === 'cloudflare' ? ['value', 'mode', 'made_by', 'jail', 'zone', 'note', 'created', 'banned', 'leftover'] : F.view === 'ips'
       ? ['ip', 'cc', 'country', 'city', 'as_org', 'asn', 'rdns', 'kind', 'active', 'ban_end', 'bans', 'failures', 'escalations', 'cf_events', 'first_seen', 'last_seen', 'jails', 'services', 'attack_types']
       : ['id', 'ts', 'action', 'jail', 'service', 'attack_type', 'ip', 'cc', 'country', 'city', 'count', 'duration', 'ban_end'];
-    const iso = (k, v) => (['ts', 'ban_end', 'first_seen', 'last_seen'].includes(k) && v ? new Date(v * 1000).toISOString() : v);
+    const iso = (k, v) => (['ts', 'ban_end', 'first_seen', 'last_seen', 'until', 'created'].includes(k) && v ? new Date(v * 1000).toISOString() : v);
     const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => csvCell(iso(c, r[c]))).join(','))].join('\r\n');
     downloadText(`threat-grid-${F.view}-${state.range}.csv`, csv);
     toast(`Exported ${rows.length} rows${(d.total || 0) > rows.length ? ` (of ${d.total})` : ''}`, { kind: 'ok' });

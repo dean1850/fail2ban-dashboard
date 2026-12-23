@@ -16,8 +16,9 @@ from fastapi.staticfiles import StaticFiles
 
 from .auth import COOKIE, Auth
 from .cf_block import CloudflareAPIError
-from .classify import Classifier
+from .classify import Classifier, is_crowdsec_jail
 from .collector import Collector
+from .crowdsec import CrowdSecError
 from .config import VERSION, load_settings
 from .db import Database
 from .f2b_socket import F2BError
@@ -134,7 +135,7 @@ def create_app(settings=None, collector: Collector | None = None, start_collecto
     def session(request: Request):
         user = current_user(request)
         return {"auth_enabled": auth.enabled, "authenticated": user is not None, "user": user,
-                "can_control": can_control(request), "version": VERSION}
+                "can_control": can_control(request), "can_write": auth.enabled and user is not None, "version": VERSION}
 
     @app.post("/api/login")
     def login(request: Request, body: dict = Body(...)):
@@ -194,9 +195,25 @@ def create_app(settings=None, collector: Collector | None = None, start_collecto
             raise HTTPException(404, "No record of this IP")
         return detail
 
+    @app.get("/api/ip/{ip}/report")
+    def ip_report(ip: str):
+        result = queries.abuse_report(_clean_ip(ip))
+        if result is None:
+            raise HTTPException(404, "Nothing to report: this IP did nothing in the last 7 days")
+        return result
+
+    @app.get("/api/alerts")
+    def alerts(range: str = "24h", q: str = "", scenario: str = "", state: str = "all", country: str = "",
+               limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0)):
+        return queries.alerts(normalize_range(range), q, scenario, state, country, limit, offset)
+
+    @app.get("/api/cf-rules")
+    def cf_rules():
+        return queries.cf_rules()
+
     @app.get("/api/analytics")
-    def analytics(range: str = Query("30d")):
-        return queries.analytics(normalize_range(range))
+    def analytics(range: str = Query("30d"), full: bool = False):
+        return queries.analytics(normalize_range(range), full)
 
     @app.get("/api/jails")
     def jails():
@@ -226,31 +243,95 @@ def create_app(settings=None, collector: Collector | None = None, start_collecto
         ip = _clean_ip(ip)
         jail = _check_jail(body.get("jail") if isinstance(body, dict) else None)
         try:
-            count = collector.socket.unban(ip, jail)
+            count = collector.unban(ip, jail)
         except F2BError as exc:
             raise HTTPException(502, f"fail2ban refused: {exc}") from None
+        still = [b["jail"] for b in collector.active_by_ip().get(ip, []) if jail and b["jail"] != jail]
+        cleared, problem = 0, ""
+        # CrowdSec's decision goes too, unless its own jail still holds the IP
+        if collector.crowdsec.enabled and not any(is_crowdsec_jail(j) for j in still):
+            try:
+                cleared = collector.crowdsec.clear(ip)
+            except CrowdSecError as exc:
+                log.warning("Could not clear %s in CrowdSec: %s", ip, exc)
+                problem = f", but CrowdSec still lists it ({exc})"
         collector.edge.expedite(ip)
+        collector.cf_rules.wake()
         collector.request_refresh()
         log.info("Unbanned %s from %s (%s)", ip, jail or "all jails", current_user(request))
         where = jail or "every jail"
-        return {"ok": True, "count": count,
-                "message": f"Unbanned {ip} from {where}" if count else f"{ip} wasn't banned in {where}"}
+        message = f"Unbanned {ip} from {where}" if count else f"{ip} wasn't banned in {where}"
+        if cleared:
+            message += " and cleared it in CrowdSec"
+        return {"ok": True, "count": count, "crowdsec_cleared": cleared, "message": message + problem}
 
     @app.post("/api/ban")
     def ban(request: Request, body: dict = Body(...)):
         _require_control(request)
         ip = _clean_ip(str(body.get("ip") or ""))
         jail = _check_jail(body.get("jail"))
+        permanent = body.get("permanent") is True
+        options = queries.ban_options()
         if jail is None:
-            raise HTTPException(400, "Choose a jail")
+            if not options:
+                raise HTTPException(400, "fail2ban has no jails to ban in")
+            jail = (queries.forever_option(options) if permanent else options[0])["jail"]
+        option = next((o for o in options if o["jail"] == jail), {})
+        at_cloudflare = bool(option.get("cloudflare"))
         try:
-            count = collector.socket.ban(ip, jail)
+            if permanent:
+                count = collector.ban_permanently(ip, jail, (option.get("bantime") or 0) < 0, current_user(request))
+            else:
+                count = collector.socket.ban(ip, jail)
         except F2BError as exc:
             raise HTTPException(502, f"fail2ban refused: {exc}") from None
         collector.request_refresh()
-        log.info("Banned %s in %s (%s)", ip, jail, current_user(request))
+        log.info("Banned %s in %s%s (%s)", ip, jail, " permanently" if permanent else "", current_user(request))
+        collector.cf_rules.wake()
+        if permanent:
+            message = f"Banned {ip} permanently in {jail}"
+        else:
+            message = f"Banned {ip} in {jail}" if count else f"{ip} was already banned in {jail}"
+        if count and at_cloudflare:
+            message += ". The Cloudflare rule follows in a few seconds"
+        return {"ok": True, "count": count, "jail": jail, "cloudflare": at_cloudflare, "permanent": permanent, "message": message}
+
+    # ── CrowdSec and Cloudflare's rules ──────────────────────
+    def _require_login(request: Request) -> None:
+        if not auth.enabled:
+            raise HTTPException(403, "Making changes needs a login: set DASHBOARD_PASSWORD in .env")
+        if current_user(request) is None:
+            raise HTTPException(403, "Not logged in")
+
+    @app.post("/api/ip/{ip}/cs-clear")
+    def cs_clear(ip: str, request: Request):
+        _require_login(request)
+        ip = _clean_ip(ip)
+        if not collector.crowdsec.enabled:
+            raise HTTPException(503, "CrowdSec isn't connected: set CROWDSEC_URL and CROWDSEC_PASSWORD in .env")
+        try:
+            count = collector.crowdsec.clear(ip)
+        except CrowdSecError as exc:
+            raise HTTPException(502, f"CrowdSec refused: {exc}") from None
+        log.info("Cleared %s in CrowdSec (%s)", ip, current_user(request))
         return {"ok": True, "count": count,
-                "message": f"Banned {ip} in {jail}" if count else f"{ip} was already banned in {jail}"}
+                "message": f"Cleared {ip} in CrowdSec" if count else f"CrowdSec had nothing on {ip}"}
+
+    @app.post("/api/cf-rules/{rule_id}/remove")
+    def cf_rule_remove(rule_id: str, request: Request):
+        _require_login(request)
+        try:
+            rule = collector.cf_rules.remove(rule_id)
+        except KeyError:
+            raise HTTPException(404, "Cloudflare has no such rule any more") from None
+        except CloudflareAPIError as exc:
+            hint = ". The token needs Zone > Firewall Services > Edit" if exc.auth else ""
+            raise HTTPException(502, f"Cloudflare refused: {exc}{hint}") from None
+        if rule["manual"] and rule["ip"]:
+            collector.edge.forget_manual(rule["ip"])
+        collector.edge.resync()
+        log.info("Removed the Cloudflare rule for %s (%s)", rule["value"], current_user(request))
+        return {"ok": True, "message": f"Removed the Cloudflare rule for {rule['value']}"}
 
     # ── Cloudflare edge blocks ───────────────────────────────
     def _require_edge(request: Request) -> None:

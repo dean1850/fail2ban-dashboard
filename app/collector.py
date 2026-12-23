@@ -8,11 +8,13 @@ import time
 from typing import Callable
 
 from .cf_block import AccessRulesAPI, EdgeBlocker
+from .cf_rules import CloudflareRules
 from .cloudflare import Cloudflare
 from .config import Settings
+from .crowdsec import CrowdSec, LapiClient
 from .db import Database
 from .f2b_log import BAN_ACTIONS, LogTailer
-from .f2b_socket import F2BSocket
+from .f2b_socket import F2BError, F2BSocket
 from .geoip import GeoIP, is_public
 from .npm_logs import NPMLogs
 from .rdns import ReverseDNS
@@ -42,7 +44,17 @@ class Collector:
             settings.cf_block_mode, settings.cf_block_jails, active_fn=self.active_by_ip,
             is_public=lambda ip: self.is_public(ip), ignore_networks=settings.ignore_ips,
             sync_minutes=settings.cf_block_sync_minutes, notify=self.notify)
+        self.crowdsec = CrowdSec(
+            db, LapiClient(settings.crowdsec_url, settings.crowdsec_user, settings.crowdsec_password,
+                           settings.crowdsec_metrics_url) if settings.crowdsec_enabled else None,
+            settings.crowdsec_poll_seconds, settings.retention_days, notify=self.notify)
+        self.npm.on_rows = lambda rows: self.crowdsec.record_stopped(rows)
+        self.cf_rules = CloudflareRules(
+            AccessRulesAPI(settings.cf_api_token) if settings.cf_api_token else None,
+            [("zones", z) for z in settings.cf_zone_ids] or settings.cf_block_scopes, active_fn=self.active_by_ip,
+            bans_known=lambda: self.snapshot is not None, notify=self.notify)
         self.snapshot: dict | None = None
+        self._kept_lock = threading.Lock()
         self._active: list[dict] = []
         self._active_by_ip: dict[str, list[dict]] = {}
         self._active_lock = threading.Lock()
@@ -68,11 +80,15 @@ class Collector:
         threading.Thread(target=self._geo_bootstrap, name="geoip", daemon=True).start()
         self.rdns.start()
         self.edge.start()
+        self.crowdsec.start()
+        self.cf_rules.start()
 
     def stop(self) -> None:
         self._stop.set()
         self._wake.set()
         self.edge.stop()
+        self.crowdsec.stop()
+        self.cf_rules.stop()
 
     def request_refresh(self) -> None:
         """Re-read fail2ban's state now (after a ban or unban from the dashboard)."""
@@ -160,6 +176,10 @@ class Collector:
                     before and self.snapshot and _ban_keys(before) != _ban_keys(self.snapshot)):
                 changed = True
 
+        if socket_due and self.rebans_due():
+            changed = True
+            self.snapshot = self.socket.snapshot()
+
         if changed or socket_due or not self._active_by_ip:
             self._refresh_active()
 
@@ -183,6 +203,45 @@ class Collector:
             self.notify(new, result.new_events)
 
     # ── active bans ──────────────────────────────────────────
+    # ── permanent bans made from the dashboard ───────────────
+    def ban_permanently(self, ip: str, jail: str, forever: bool, user: str | None = None) -> int:
+        """Ban until lifted by hand. forever: the jail's own bans never end, so fail2ban keeps it by itself."""
+        with self._kept_lock:
+            count = self.socket.ban(ip, jail)
+            if not forever:
+                with self.db.write() as w:
+                    w.execute("INSERT OR REPLACE INTO kept_bans (ip, jail, added, by_user) VALUES (?, ?, ?, ?)",
+                              (ip, jail, time.time(), user))
+        return count
+
+    def unban(self, ip: str, jail: str | None = None) -> int:
+        with self._kept_lock:
+            count = self.socket.unban(ip, jail)
+            with self.db.write() as w:
+                w.execute("DELETE FROM kept_bans WHERE ip = ? AND (? IS NULL OR jail = ?)", (ip, jail, jail))
+        return count
+
+    def kept_bans(self) -> dict[str, str]:
+        return {r["ip"]: r["jail"] for r in self.db.query("SELECT ip, jail FROM kept_bans")}
+
+    def rebans_due(self) -> int:
+        """Ban permanently banned IPs again once their ban ran out. Returns how many."""
+        if self.snapshot is None:
+            return 0
+        jails = {j["name"] for j in self.snapshot["jails"]}
+        held = {(b["jail"], b["ip"]) for b in self.snapshot["bans"]}
+        done = 0
+        with self._kept_lock:
+            for ip, jail in self.kept_bans().items():
+                if jail not in jails or (jail, ip) in held:
+                    continue
+                try:
+                    done += bool(self.socket.ban(ip, jail))
+                    log.info("Banned %s in %s again: it is banned permanently", ip, jail)
+                except F2BError as exc:
+                    log.warning("Could not renew the permanent ban on %s in %s: %s", ip, jail, exc)
+        return done
+
     def _refresh_active(self) -> None:
         if self.snapshot is not None:
             bans = [dict(b, source="socket") for b in self.snapshot["bans"]]
@@ -195,8 +254,11 @@ class Collector:
                 b["since"] = row["ts"] if row else None
         else:
             bans = self.active_from_log()
+        kept = self.kept_bans()
         by_ip: dict[str, list[dict]] = {}
         for b in bans:
+            if kept.get(b["ip"]) == b["jail"]:
+                b.update(until=None, permanent=True)
             by_ip.setdefault(b["ip"], []).append(b)
         with self._active_lock:
             self._active = bans
@@ -205,6 +267,7 @@ class Collector:
         if keys != self._active_keys:
             self._active_keys = keys
             self.edge.wake()
+            self.cf_rules.wake()
 
     def active_from_log(self) -> list[dict]:
         """Bans in force according to the log: the last line about (jail, IP) is a ban."""
@@ -272,6 +335,7 @@ class Collector:
             "npm": {"enabled": self.npm.enabled, **self.npm.status},
             "cloudflare": {"enabled": self.cloudflare.enabled, **self.cloudflare.status},
             "rdns": {"enabled": self.rdns.enabled, **self.rdns.status},
+            "crowdsec": {"enabled": self.crowdsec.enabled, **self.crowdsec.status},
             "edge": {"enabled": self.edge.enabled, **self.edge.status},
         }
         if not out["socket"]["enabled"]:

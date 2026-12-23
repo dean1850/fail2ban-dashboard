@@ -15,7 +15,7 @@ export function toast(msg, { kind = 'info', title, ttl = 6000, icon } = {}) {
   return t;
 }
 
-export function confirmDialog({ title, body, confirmText = 'Confirm', danger = false }) {
+export function confirmDialog({ title, body, confirmText = 'Confirm', cancelText = 'Cancel', danger = false, onConfirm }) {
   return new Promise((resolve) => {
     const host = $('#modal');
     const prev = document.activeElement;
@@ -24,10 +24,10 @@ export function confirmDialog({ title, body, confirmText = 'Confirm', danger = f
       host.hidden = true; host.replaceChildren(); prev?.focus?.(); resolve(v);
     };
     const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); done(false); } };
-    const ok = h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), onclick: () => done(true) }, confirmText);
+    const ok = h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), onclick: () => (onConfirm ? onConfirm(ok) : done(true)) }, confirmText);
     host.replaceChildren(h('div', { class: 'panel modal', role: 'alertdialog', 'aria-modal': 'true' },
       h('h3', { class: 'ptitle' }, title), h('div', { class: 'modal-body' }, body),
-      h('div', { class: 'modal-act' }, h('button', { class: 'btn ghost', onclick: () => done(false) }, 'Cancel'), ok)));
+      h('div', { class: 'modal-act' }, h('button', { class: 'btn ghost', onclick: () => done(false) }, cancelText), ok)));
     host.onclick = (e) => { if (e.target === host) done(false); };
     host.hidden = false;
     document.addEventListener('keydown', onKey, true);

@@ -118,6 +118,51 @@ CREATE TABLE IF NOT EXISTS cf_manual (
     by_user TEXT
 );
 
+-- CrowdSec alerts about this server. until: when its decision ends (NULL: recorded only)
+CREATE TABLE IF NOT EXISTS cs_alerts (
+    id          INTEGER PRIMARY KEY,
+    uid         TEXT    NOT NULL UNIQUE,
+    ts          REAL    NOT NULL,
+    ip          TEXT,
+    scope       TEXT,
+    value       TEXT,
+    scenario    TEXT    NOT NULL,
+    attack_type TEXT    NOT NULL,
+    message     TEXT,
+    events      INTEGER NOT NULL DEFAULT 0,
+    target      TEXT,
+    origin      TEXT,
+    until       REAL,
+    simulated   INTEGER NOT NULL DEFAULT 0,
+    requests    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cs_alerts_ts ON cs_alerts (ts);
+CREATE INDEX IF NOT EXISTS idx_cs_alerts_ip ON cs_alerts (ip, ts);
+
+-- CrowdSec's community blocklist as last downloaded
+CREATE TABLE IF NOT EXISTS cs_blocklist (
+    value  TEXT PRIMARY KEY,
+    reason TEXT,
+    origin TEXT,
+    until  REAL NOT NULL
+);
+
+-- Requests refused because the visitor is on that list, per hour and IP
+CREATE TABLE IF NOT EXISTS cs_stopped (
+    ts REAL    NOT NULL,
+    ip TEXT    NOT NULL,
+    n  INTEGER NOT NULL,
+    PRIMARY KEY (ts, ip)
+);
+
+-- IPs banned permanently from the dashboard in a jail whose own bans end: banned again when they do
+CREATE TABLE IF NOT EXISTS kept_bans (
+    ip      TEXT PRIMARY KEY,
+    jail    TEXT NOT NULL,
+    added   REAL NOT NULL,
+    by_user TEXT
+);
+
 CREATE TABLE IF NOT EXISTS state (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -200,18 +245,22 @@ class Database:
             removed["events"] = w.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount
             removed["failures"] = w.execute("DELETE FROM failures WHERE ts < ?", (cutoff,)).rowcount
             removed["cf_events"] = w.execute("DELETE FROM cf_events WHERE ts < ?", (cutoff,)).rowcount
+            removed["cs_alerts"] = w.execute("DELETE FROM cs_alerts WHERE ts < ?", (cutoff,)).rowcount
+            removed["cs_stopped"] = w.execute("DELETE FROM cs_stopped WHERE ts < ?", (cutoff,)).rowcount
             removed["http"] = w.execute("DELETE FROM http_requests WHERE ts < ?", (http_cutoff,)).rowcount
             removed["cf_blocks"] = w.execute(
                 "DELETE FROM cf_blocks WHERE removed IS NOT NULL AND removed < ?", (cutoff,)).rowcount
             # Requests from addresses fail2ban never flagged are noise after a short while
             removed["http_noise"] = w.execute(
                 """DELETE FROM http_requests WHERE ts < ? AND ip NOT IN (
-                       SELECT ip FROM events UNION SELECT ip FROM failures UNION SELECT ip FROM cf_events)""",
+                       SELECT ip FROM events UNION SELECT ip FROM failures UNION SELECT ip FROM cf_events
+                       UNION SELECT ip FROM cs_alerts WHERE ip IS NOT NULL)""",
                 (noise_cutoff,),
             ).rowcount
             removed["ips"] = w.execute(
                 """DELETE FROM ips WHERE ip NOT IN (
                        SELECT ip FROM events UNION SELECT ip FROM failures UNION SELECT ip FROM cf_events
-                       UNION SELECT ip FROM cf_blocks UNION SELECT ip FROM cf_manual)"""
+                       UNION SELECT ip FROM cf_blocks UNION SELECT ip FROM cf_manual UNION SELECT ip FROM cs_stopped UNION SELECT ip FROM kept_bans
+                       UNION SELECT ip FROM cs_alerts WHERE ip IS NOT NULL)"""
             ).rowcount
         return removed

@@ -112,6 +112,22 @@ export function pct(a, b) {
   return ((a - b) / b) * 100;
 }
 
+/** "crowdsecurity/http-probing" → "http-probing", with the full name as tooltip. */
+export const scenarioEl = (s) => h('span', { title: s }, String(s || '–').split('/').pop());
+
+export function copyText(text) {
+  const fallback = () => {
+    // plain http pages have no clipboard API
+    const t = h('textarea', { style: { position: 'fixed', opacity: 0 } }); t.value = text;
+    (document.querySelector('#modal:not([hidden]) .modal') || document.body).append(t); t.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { /* reported below */ }
+    t.remove();
+    return ok;
+  };
+  return navigator.clipboard?.writeText ? navigator.clipboard.writeText(text).then(() => true, fallback) : Promise.resolve(fallback());
+}
+
 export const ACTION_CLASS = { Ban: 'ban', 'Restore Ban': 'ban', 'Increase Ban': 'inc', Unban: 'unban', 'Repeal Ban': 'unban', Found: 'found' };
 export const isBanAction = (a) => a === 'Ban' || a === 'Restore Ban' || a === 'Increase Ban';
 

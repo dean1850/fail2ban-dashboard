@@ -4,7 +4,7 @@ A live, self-hosted threat map for [fail2ban](https://github.com/fail2ban/fail2b
 
 ![World map with banned IPs as red dots, arcs to home, a live feed of bans and totals across the top](docs/images/map.webp)
 
-It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager's access logs and Cloudflare's firewall events, and it can block banned IPs at Cloudflare's edge. Everything is stored in a small SQLite database, and the page updates the moment fail2ban bans someone. One container, configured from one `.env` file.
+It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager's access logs Cloudflare's firewall events and rules, and [CrowdSec](https://www.crowdsec.net), and it can block banned IPs at Cloudflare's edge. Everything is stored in a small SQLite database, and the page updates the moment fail2ban bans someone. One container, configured from one `.env` file.
 
 > **New to self-hosting?** The [complete setup guide](docs/SETUP-GUIDE.md) builds everything from scratch, one step at a time: Docker, a domain on Cloudflare with **Full (strict)** encryption, Nginx Proxy Manager, a router that only lets Cloudflare in (with [Cloudflare's IP ranges](#cloudflare-ip-ranges-for-your-router)), fail2ban and this dashboard.
 
@@ -13,10 +13,14 @@ It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager
 - **Map:** a dot per attacking IP, coloured by what happened (red banned, amber failed attempts only, violet blocked at the Cloudflare edge), with a pulse on active bans and arcs to your home location. Zoom, pan and clustering, plus a live feed and the top countries.
 - **Info card:** location, network (ASN and owner), reverse DNS, the jails it hit with live countdowns, its timeline, the URLs and user agents it sent through Nginx Proxy Manager, Cloudflare events, and links to AbuseIPDB, Shodan, VirusTotal and ipinfo.
 - **Threats:** every IP or every event in a sortable list, filtered by country, attack type, service, jail, status and source, with search and CSV export. Filters live in the URL, so a filtered view can be bookmarked.
-- **Analytics:** bans and attempts over time, new versus returning attackers, a day-and-hour heatmap, top countries, networks, services, jails, attack types, repeat offenders, probed URLs, user agents and Cloudflare actions, for any range from an hour to all time.
+- **Analytics:** bans and attempts over time, new versus returning attackers, a day-and-hour heatmap, top countries, networks, services, jails, attack types, repeat offenders, probed URLs, user agents and Cloudflare actions, for any range from an hour to all time, with everything exportable to one CSV file.
 - **Live:** new bans arrive over Server-Sent Events within seconds, with toasts; it falls back to polling if a proxy blocks the stream.
-- **Ban and unban** from the dashboard (with a login and the socket shared), in one jail or everywhere.
+- **Ban, ban permanently and unban** from the dashboard, in fail2ban and at Cloudflare together (with a login and the socket shared), in one jail or everywhere.
 - **Block at Cloudflare:** behind Cloudflare's proxy a firewall ban never matches the visitor, so the dashboard can copy each ban to Cloudflare as an IP Access Rule and lift it when the ban ends, or block an IP by hand from its card.
+- **CrowdSec** without a separate web UI: its alerts and the requests behind them, current decisions, the community blocklist and what it stopped, allowlists and engine health.
+- **Cloudflare's rules:** every IP access rule and custom rule, who made it, and which were left behind by a ban that has ended, with a button to remove them.
+- **Copy a report** for AbuseIPDB from any IP's card, with your own domains and addresses masked.
+- **How it works:** the **?** button shows how the systems fit together and which are connected. The same tour is [in the user guide](docs/USER-GUIDE.md#how-the-systems-work-together).
 - **Login** with a signed session cookie, a lockout after repeated failures, and an `auth.log` fail2ban itself can watch.
 - No external requests from your browser: fonts, map data and scripts are all served by the container.
 
@@ -32,10 +36,10 @@ It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager
 | Threat list | IP card | Analytics |
 | --- | --- | --- |
 | [![Threat list filtered to active brute-force bans](docs/images/threats.webp)](docs/USER-GUIDE.md#threats) | [![Info card for one IP](docs/images/card.webp)](docs/USER-GUIDE.md#ip-card) | [![Analytics page](docs/images/analytics.webp)](docs/USER-GUIDE.md#analytics) |
-| **Login** | **Requests and Cloudflare events for an IP** | **Heatmap and repeat offenders** |
-| [![Login screen](docs/images/login.webp)](docs/USER-GUIDE.md#signing-in) | [![Lower part of the IP card](docs/images/card-requests.webp)](docs/USER-GUIDE.md#ip-card) | [![Analytics heatmap, new versus returning attackers and repeat offenders](docs/images/analytics-more.webp)](docs/USER-GUIDE.md#analytics) |
+| **Login** | **Requests and Cloudflare events for an IP** | **CrowdSec** |
+| [![Login screen](docs/images/login.webp)](docs/USER-GUIDE.md#signing-in) | [![Lower part of the IP card](docs/images/card-requests.webp)](docs/USER-GUIDE.md#ip-card) | [![CrowdSec section of the analytics page](docs/images/analytics-more.webp)](docs/USER-GUIDE.md#analytics) |
 
-![The dashboard on a phone: figures, map with live feed, and an IP card](docs/images/phone.webp)
+![The dashboard on a phone: figures, CrowdSec alerts, and an IP card](docs/images/phone.webp)
 
 ## Quick start
 
@@ -66,6 +70,7 @@ Only fail2ban's log is required. Everything else is optional, and each source li
 | [Nginx Proxy Manager](docs/DEPLOYMENT.md#nginx-proxy-managers-access-logs) | The URLs, user agents and status codes behind each attack | `NPM_LOG_DIR` |
 | [Cloudflare](docs/DEPLOYMENT.md#cloudflare-firewall-events) | Blocks and challenges at Cloudflare's edge (Free plan works) | `CF_API_TOKEN`, `CF_ZONE_IDS` |
 | [Blocking at Cloudflare](docs/DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) | Banned IPs blocked at Cloudflare's edge too, where a firewall ban can't reach them | `CF_BLOCK` |
+| [CrowdSec](docs/DEPLOYMENT.md#crowdsec) | Alerts, decisions, the community blocklist and engine health | `CROWDSEC_URL`, `CROWDSEC_PASSWORD`, `CROWDSEC_NETWORK` |
 | [Login](docs/DEPLOYMENT.md#login-and-safety) | A password, and the ban and unban buttons | `DASHBOARD_PASSWORD` |
 | [Home location](docs/DEPLOYMENT.md#map-location-and-names) | Arcs from each attacker to you | `HOME_LAT`, `HOME_LON` |
 
@@ -134,12 +139,17 @@ All settings go in `.env`; [.env.example](.env.example) lists them with explanat
 | `GEOIP_ENABLED` | `true` | Download and use DB-IP Lite |
 | `GEOIP_CITY_FILE` / `GEOIP_ASN_FILE` | – | Your own `.mmdb` files instead |
 | `RDNS_ENABLED` | `true` | Look up reverse DNS names |
-| `CF_API_TOKEN` / `CF_ZONE_IDS` | – | Cloudflare firewall events |
+| `CF_API_TOKEN` / `CF_ZONE_IDS` | – | Cloudflare firewall events and rules |
 | `CF_POLL_SECONDS` / `CF_BACKFILL_HOURS` | `120` / `24` | How often to poll Cloudflare, and how far back to start |
 | `CF_BLOCK` | `off` | `auto`: block banned IPs at Cloudflare too; `manual`: only IPs blocked from the IP card |
 | `CF_BLOCK_MODE` | `block` | What Cloudflare does with them: `block` or `managed_challenge` |
 | `CF_BLOCK_JAILS` | – | Only copy bans from these jails (comma-separated) |
 | `CF_ACCOUNT_ID` | – | One rule per IP on the account instead of one per zone |
+| `CROWDSEC_URL` | – | CrowdSec's API, for example `http://crowdsec:8080` |
+| `CROWDSEC_USER` / `CROWDSEC_PASSWORD` | `crowdsec-web-ui` / – | A CrowdSec machine login (its `AGENT_USERNAME` and `AGENT_PASSWORD`) |
+| `CROWDSEC_NETWORK` | – | The Docker network CrowdSec is on |
+| `CROWDSEC_METRICS_URL` | port `6060` on the same host | CrowdSec's metrics, or `off` |
+| `CROWDSEC_POLL_SECONDS` | `30` | How often to ask CrowdSec for alerts |
 | `JAIL_LABELS` | – | `jail=Service:Attack type`, comma-separated |
 | `IGNORE_IPS` | – | Addresses or networks whose NPM requests aren't recorded and that are never blocked at Cloudflare (your own, uptime monitors) |
 | `RETENTION_DAYS` | `365` | Days of bans, attempts and Cloudflare events to keep |
@@ -200,6 +210,9 @@ app/
 ├── npm_logs.py      Nginx Proxy Manager access logs
 ├── cloudflare.py    Cloudflare firewall events (GraphQL)
 ├── cf_block.py      blocking banned IPs at Cloudflare (IP Access Rules)
+├── cf_rules.py      listing and removing Cloudflare's rules
+├── crowdsec.py      CrowdSec's API, blocklist and metrics
+├── report.py        the AbuseIPDB report text
 ├── geoip.py         DB-IP download and lookups
 ├── rdns.py          reverse DNS
 ├── queries.py       what the API returns

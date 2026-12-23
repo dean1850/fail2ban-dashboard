@@ -2,6 +2,7 @@
 
 How to use the dashboard once it's running. To install it, see the [deployment guide](DEPLOYMENT.md). The screenshots come from demo mode, so the addresses are from the documentation ranges and the domains are `example.com`.
 
+- [How the systems work together](#how-the-systems-work-together)
 - [Signing in](#signing-in)
 - [The header](#the-header)
 - [Map](#map)
@@ -13,6 +14,38 @@ How to use the dashboard once it's running. To install it, see the [deployment g
 - [On a phone](#on-a-phone)
 - [Colours](#colours)
 - [Tips](#tips)
+
+## How the systems work together
+
+The **?** button in the header opens this overview in the dashboard, with what is connected on your server.
+
+![The How it works window: Cloudflare, Nginx Proxy Manager, CrowdSec, fail2ban and the dashboard as numbered steps](images/how-it-works.webp)
+
+```mermaid
+flowchart LR
+    V[Visitor] --> CF[Cloudflare<br/>turns away IPs with a block rule]
+    CF --> NPM[Nginx Proxy Manager<br/>can refuse IPs on the blocklist]
+    NPM --> APPS[Your apps]
+    NPM -. logs .-> CS[CrowdSec<br/>spots attack patterns]
+    NPM -. logs .-> F2B[fail2ban<br/>bans]
+    CS -. catches .-> F2B
+    F2B -. adds and removes rules .-> CF
+```
+
+1. **Cloudflare** is the front door. An IP with a block rule is turned away before it reaches your server.
+2. **Nginx Proxy Manager** passes everyone else to the right app and logs each request.
+3. **CrowdSec** reads the logs and spots attack patterns. It also downloads a community blocklist of known attackers, which your proxy can refuse with a 403.
+4. **fail2ban** does the banning: from the logs, and from CrowdSec's catches if you gave it a jail for them. It blocks the IP in the firewall and, if set up, at Cloudflare, and takes both away when the ban ends.
+5. **This dashboard** reads all of them. It only changes something when you press a button, or if you turned on `CF_BLOCK`.
+
+| You want to know | Look at |
+| --- | --- |
+| Who is attacking me? | **MAP**, or **THREATS › IPs** |
+| What did CrowdSec catch? | **THREATS › ALERTS** |
+| What is blocked at Cloudflare? | **THREATS › CLOUDFLARE** |
+| Is everything running? | The lights in the header, and **ANALYTICS › CROWDSEC** |
+| I blocked someone by mistake | Open the IP and press **UNBAN** |
+| I want to report an attacker | Open the IP and press **COPY REPORT** |
 
 ## Signing in
 
@@ -32,10 +65,11 @@ Without a password there's no login screen, and the dashboard is read-only: it s
 
 From left to right:
 
-- **Source lights.** One per data source: **LOG** (fail2ban's log), **SOCKET** (fail2ban's control socket), **GEO** (location databases), **NPM** (Nginx Proxy Manager logs), **CF** (Cloudflare events), **EDGE** (blocking banned IPs at Cloudflare) and **DNS** (reverse DNS). Green works, amber has a problem, grey is turned off. Hover over or tap a light for the details, such as the number of jails or the error.
+- **Source lights.** One per data source: **LOG** (fail2ban's log), **SOCKET** (fail2ban's control socket), **GEO** (location databases), **NPM** (Nginx Proxy Manager logs), **CROWDSEC**, **CF** (Cloudflare events), **EDGE** (blocking banned IPs at Cloudflare) and **DNS** (reverse DNS). Green works, amber has a problem, grey is turned off. Hover over or tap a light for the details, such as the number of jails or the error.
 - **LIVE**, **POLLING** or **OFFLINE**: how the page gets updates, see [Live updates](#live-updates).
 - **Clock**, in your browser's time.
 - **Time range**: 1 hour, 24 hours, 7, 30 or 90 days, a year, or everything. It applies to every tab, and the browser remembers your choice.
+- **?** explains [how the systems work together](#how-the-systems-work-together).
 - **Your username** with the sign-out menu, when a login is set.
 
 Below the header, the figures for the chosen range:
@@ -48,6 +82,8 @@ Below the header, the figures for the chosen range:
 | **Unique IPs** | Different addresses that did anything in the range |
 | **Countries** | Countries those addresses come from |
 | **Cloudflare events** | Blocks and challenges at Cloudflare's edge, when Cloudflare is connected |
+| **CrowdSec alerts** | Attacks CrowdSec caught on this server, when CrowdSec is connected |
+| **Blocklist hits** | Requests refused with a 403 while the visitor was on CrowdSec's community blocklist |
 | **Edge blocks** | IPs blocked at Cloudflare right now, when [blocking at Cloudflare](DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) is on |
 
 The arrow and percentage compare with the period of the same length just before (the previous 24 hours, for example). The small line is the trend across the range.
@@ -84,24 +120,32 @@ On the right:
 
 Click an IP anywhere (a dot, the live feed, a table row) and its card slides in from the right.
 
-![The IP card: flag, address, ban countdown, location, network, stats and the jails it hit](images/card.webp)
+![The IP card: who it is, where it is blocked, the ban buttons and the closed detail sections](images/card.webp)
 
 At the top: the country's flag, the address with a **copy** button, and its status. **BANNED** comes with a countdown to the ban's end, **PERMANENT BAN** has none, and **NOT BANNED** means no current ban. **⊘ BLOCKED AT CLOUDFLARE** means Cloudflare turns the address away before its requests reach you. A **☁ CLOUDFLARE IP** badge warns that the address is Cloudflare's, not a real visitor's.
 
-Then, from top to bottom:
+The top of the card is the summary:
 
-- **Location:** country, region, city, continent, coordinates, network (ASN) and its owner, and the reverse DNS name.
-- **Stats:** bans, failures, escalations (bans fail2ban lengthened for repeat offenders), unbans, Cloudflare events and HTTP requests over all the history the dashboard keeps, with when it was first and last seen.
-- **Jails:** each jail the IP hit, with its service and attack type, its counts and when it last fired. Jails holding a ban right now show the countdown and an **UNBAN** button. **UNBAN EVERYWHERE** lifts every ban at once.
-- **Ban this IP:** pick a jail and ban it by hand.
-- **Cloudflare block** (with [blocking at Cloudflare](DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) on): whether Cloudflare blocks the address, in how many zones and since when, and why: it follows a fail2ban ban, it was blocked by hand, or it is never blocked (a private, `IGNORE_IPS` or Cloudflare address). A rule Cloudflare already had for the address is labelled with who made it (fail2ban's own Cloudflare action, or you) and is never removed from the dashboard. Without blocking at Cloudflare, a banned IP's card says whether fail2ban's own Cloudflare action copies the ban, and whether unbanning removes it there too, or points out that the ban is in your server's firewall only.
-- **Activity:** bans and failures over time.
-- **Timeline:** every event for this IP, newest first: bans, unbans, escalations, failed attempts, HTTP requests, Cloudflare events, and blocks added and lifted at Cloudflare.
-- **Nginx Proxy Manager** (with NPM's logs connected): the requests it sent, with host, method, path and status code, plus its top paths, hosts, user agents and status codes.
-- **Cloudflare edge** (with Cloudflare connected): what Cloudflare did with its requests and which rule fired.
+- **Who and what:** place, network owner, reverse DNS name, the kinds of attack and how much it did.
+- **Blocked by:** whether fail2ban, CrowdSec and Cloudflare block it right now, and for how long.
+- **BAN** blocks the IP in fail2ban and at Cloudflare in one go. It picks a jail that also blocks at Cloudflare, and the confirmation says for how long and lets you choose another jail.
+- **BAN PERMANENTLY** does the same with no end: the IP stays blocked until you press **UNBAN**.
+- **UNBAN** lifts the ban everywhere. **CLEAR** (when only CrowdSec lists the IP) lifts it there. Both ask first.
+- **COPY REPORT** opens a short text for [AbuseIPDB](https://www.abuseipdb.com)'s report form with the categories to tick. It covers the last 7 days in UTC. Your domains, private addresses and `IGNORE_IPS` are masked, and query strings and long codes in paths are left out. Reports are public, so read it before you paste it.
+
+![The report window with text to copy and the categories to tick](images/report.webp)
+
+Everything else is in sections that open with a click. The browser remembers which ones you leave open.
+
+- **CrowdSec:** each alert with the requests that set it off, and whether the IP is on the community blocklist or an allowlist.
+- **Requests** (with NPM's logs connected): host, method, path and status code, plus top paths, hosts, user agents and status codes.
+- **Timeline:** every event for this IP, newest first.
+- **Jails:** each jail the IP hit, with its counts, an **UNBAN** button for a single jail, and activity over the last 30 days.
+- **Cloudflare:** the rule for this IP and who made it, block and unblock buttons (with [blocking at Cloudflare](DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) on), and what Cloudflare did with its requests.
+- **Location & network:** coordinates, network number, first and last seen, and the remaining counts.
 - **Lookup:** open the address on AbuseIPDB, Shodan, VirusTotal or ipinfo in a new tab.
 
-![The lower part of the card: user agents and status codes, Cloudflare edge events and lookup links](images/card-requests.webp)
+![The card with its CrowdSec and Requests sections open](images/card-requests.webp)
 
 Close the card with **✕**, the **Esc** key, or a click outside it. The address is part of the page's URL (`#map?ip=203.0.113.3`), so you can bookmark a card or send the link to someone who has access.
 
@@ -109,11 +153,12 @@ Close the card with **✕**, the **Esc** key, or a click outside it. The address
 
 The ban and unban buttons appear when the dashboard has a login set and fail2ban's socket shared (see the [deployment guide](DEPLOYMENT.md#fail2bans-socket-live-bans-and-the-unban-button)). Each asks you to confirm first:
 
-![Confirmation dialog: Remove ban on 198.51.100.158 in jail npm-docker?](images/unban.webp)
+![Confirmation dialog for unbanning an IP everywhere](images/unban.webp)
 
-- **UNBAN** next to a jail does what `fail2ban-client set <jail> unbanip <ip>` does.
-- **UNBAN EVERYWHERE** does what `fail2ban-client unban <ip>` does.
-- **BAN** under **Ban this IP** does what `fail2ban-client set <jail> banip <ip>` does, with that jail's usual ban time.
+- **UNBAN** next to a jail (in the card's **Jails** section) does what `fail2ban-client set <jail> unbanip <ip>` does.
+- **UNBAN** at the top of the card does what `fail2ban-client unban <ip>` does, and lifts CrowdSec's decision on the IP too. The Cloudflare rule goes when fail2ban's Cloudflare action, or the dashboard's, removes it.
+- **BAN** does what `fail2ban-client set <jail> banip <ip>` does, with that jail's usual ban time. The Cloudflare rule comes from the jail's own Cloudflare action, or from `CF_BLOCK=auto`. With neither, the ban is in fail2ban only and the confirmation says so.
+- **BAN PERMANENTLY** uses a jail whose bans never end (`bantime = -1`) if there is one that fits. Otherwise fail2ban can't make a single ban permanent, so the dashboard remembers the IP and bans it again within seconds each time the ban runs out. That needs the dashboard running. Lift such a ban with **UNBAN** in the dashboard: after `fail2ban-client unban` it would come back.
 
 The change goes straight to fail2ban, so it also shows in fail2ban's own log, and the dashboard picks it up from there. A green message confirms it worked, a red one shows fail2ban's error.
 
@@ -121,7 +166,7 @@ Unbanning doesn't stop fail2ban banning the IP again if it keeps failing. To nev
 
 ### Blocking at Cloudflare
 
-With [blocking at Cloudflare](DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) on and a login set, the card's **Cloudflare block** section has buttons too:
+With [blocking at Cloudflare](DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) on and a login set, the card's **Cloudflare** section has buttons too:
 
 - **BLOCK AT CLOUDFLARE** adds an IP Access Rule for the address in each zone (or on the account). A block made by hand stays until you remove it, even after fail2ban's ban ends. On an IP that is already blocked because of a ban, the button reads **KEEP BLOCKED AFTER THE BAN**.
 - **REMOVE CLOUDFLARE BLOCK** removes a block made by hand. If fail2ban still bans the address and `CF_BLOCK=auto`, Cloudflare keeps blocking it until the ban ends; unban it to lift both.
@@ -135,6 +180,16 @@ The **THREATS** tab lists everything in the time range, filtered any way you lik
 ![Threat list showing IPs banned right now for brute force, with filters above](images/threats.webp)
 
 **IPs** shows one row per address: whether it's banned now (red dot), where it is, its network, the services and attack types involved, its bans, failures and edge events, when it was last seen and when its ban ends. A **CF** tag next to the address marks one of Cloudflare's own addresses, and **⊘ EDGE** one that Cloudflare is blocking right now.
+
+**LISTED** marks one on CrowdSec's community blocklist.
+
+**ALERTS** (with CrowdSec connected) shows what CrowdSec caught: the rule that was broken, the IP, the site and the result. **BANNED** counts down to the end of CrowdSec's decision, and **RECORDED ONLY** means CrowdSec noted it without banning.
+
+![Alert list with the rule each IP broke, the site and the result](images/threats-alerts.webp)
+
+**CLOUDFLARE** lists the IP access rules in your zones, who made each, and your custom rules underneath. **LEFTOVER** rules come first: fail2ban no longer bans that IP, but its rule is still there. **REMOVE** deletes a rule at Cloudflare after asking.
+
+![Cloudflare's IP access rules, with who made each and its status](images/threats-cloudflare.webp)
 
 **EVENTS** shows one row per thing that happened: bans, unbans, escalations, restored bans and failed attempts, with the ban's length and end where there is one.
 
@@ -159,9 +214,9 @@ The filters are part of the page's URL, so a filtered view can be bookmarked or 
 
 ## Analytics
 
-The **ANALYTICS** tab sums up the time range in charts. Hover over any chart for exact numbers, and click an IP in the tables to open its card.
+The **ANALYTICS** tab sums up the time range in charts, in four sections: **OVERVIEW**, **ATTACKERS**, **CROWDSEC** and **REQUESTS**. **⭳ EXPORT ALL (CSV)** saves everything from all of them in one spreadsheet file, with complete lists rather than just the top entries. Hover over any chart for exact numbers, and click an IP in the tables to open its card.
 
-![Analytics: totals, activity over time, top countries, attack types and services](images/analytics.webp)
+![The OVERVIEW section: totals and activity over time](images/analytics.webp)
 
 - **Overview:** totals for the range, including escalations and, with NPM connected, HTTP errors.
 - **Activity over time:** bans as bars, failed attempts and Cloudflare events as lines.
@@ -170,10 +225,11 @@ The **ANALYTICS** tab sums up the time range in charts. Hover over any chart for
 - **Weekday × hour:** when attacks happen, in the dashboard's time zone (`TZ`). Brighter is busier.
 - **New vs returning attackers:** IPs seen for the first time against IPs that came back.
 - **Repeat offenders:** IPs banned twice or more, most bans first. **Top IPs:** the most active addresses, counting bans, failures and edge events.
+- With CrowdSec connected: **CrowdSec** (engine, blocklist updates, allowlist), **What CrowdSec caught**, **Targeted sites**, **Stopped by the community blocklist**, **Community blocklist by reason** and **Logs CrowdSec reads**.
 - With NPM connected: **Top probed paths**, **Top user agents** and **HTTP status**.
 - With Cloudflare connected: **Cloudflare actions** and **Cloudflare sources** (which rule blocked them).
 
-![Analytics, further down: the weekday and hour heatmap, new versus returning attackers, repeat offenders and top IPs](images/analytics-more.webp)
+![The CROWDSEC section: engine, what it caught, targeted sites and what the blocklist stopped](images/analytics-more.webp)
 
 ## Live updates
 
@@ -189,9 +245,9 @@ Updates pause while the browser tab is hidden and catch up when you come back.
 
 ## On a phone
 
-The layout adapts to small screens: the figures stack in two columns, the live feed moves under the map, and the IP card takes the full screen.
+The layout adapts to small screens: the figures stack in three columns, the live feed moves under the map, and the IP card takes the full screen.
 
-![Three phone screens: the header and figures, the map with the live feed, and an IP card](images/phone.webp)
+![Three phone screens: the header and figures, the CrowdSec alerts, and an IP card](images/phone.webp)
 
 ## Colours
 
