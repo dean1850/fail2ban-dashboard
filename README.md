@@ -62,7 +62,7 @@ docker compose up -d
 
 Open `http://<server-ip>:8070`. The first start downloads the free DB-IP location databases and reads fail2ban's whole log, rotated files included, so give it a minute.
 
-Not sure where fail2ban's log is, or want the ban buttons, Nginx Proxy Manager, Cloudflare and a login too? The [deployment guide](docs/DEPLOYMENT.md) takes it from here.
+Not sure where fail2ban's log is, or want the ban buttons, Nginx Proxy Manager, Cloudflare and a login too? The [deployment guide](docs/DEPLOYMENT.md) takes it from here. It also has the steps for [Dockhand](docs/DEPLOYMENT.md#dockhand) and [Portainer](docs/DEPLOYMENT.md#portainer).
 
 ### Try it first
 

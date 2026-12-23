@@ -51,12 +51,12 @@ Put anything on the internet and strangers soon start trying the door. Most are 
 
 ```mermaid
 flowchart TB
-    V([Visitor]) --> CF["<b>Cloudflare</b><br/>turns blocked addresses away"]
-    CF -->|only Cloudflare gets in| R["<b>Your router</b>"]
-    R --> NPM["<b>Nginx Proxy Manager</b><br/>passes visitors on and keeps a log"]
-    NPM --> APPS["<b>Your apps</b>"]
-    NPM -. log .-> F2B["<b>fail2ban</b><br/>spots attackers and bans them"]
-    F2B -. ban .-> D["<b>The dashboard</b><br/>shows it all"]
+    V([Visitor]) --> CF["Cloudflare<br/>turns blocked addresses away"]
+    CF -->|only Cloudflare gets in| R["Your router"]
+    R --> NPM["Nginx Proxy Manager<br/>passes visitors on and keeps a log"]
+    NPM --> APPS["Your apps"]
+    NPM -. log .-> F2B["fail2ban<br/>spots attackers and bans them"]
+    F2B -. ban .-> D["The dashboard<br/>shows it all"]
     D -. block this address .-> CF
 ```
 
