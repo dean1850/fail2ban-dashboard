@@ -1,35 +1,42 @@
 # fail2ban-dashboard
 
-A live, self-hosted threat map for [fail2ban](https://github.com/fail2ban/fail2ban). Every banned IP shows up as a red dot on a world map. Click one to see where it is, who owns the network, what it tried and which jails caught it, then unban it from the card. A filterable list and an analytics page cover the history.
+**A web dashboard for [fail2ban](https://github.com/fail2ban/fail2ban): see who is attacking your server on a live world map, and ban or unban them with one click.** It also brings in [CrowdSec](https://www.crowdsec.net), Cloudflare and Nginx Proxy Manager, so one page shows who tried what and who blocked them.
+
+Made for homelabs and self-hosted servers. One Docker container, one settings file.
+
+[![Image build](https://github.com/dean1850/fail2ban-dashboard/actions/workflows/docker.yml/badge.svg)](https://github.com/dean1850/fail2ban-dashboard/actions/workflows/docker.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) ![Runs on amd64 and arm64](https://img.shields.io/badge/runs%20on-amd64%20%7C%20arm64-blue)
 
 ![World map with banned IPs as red dots, arcs to home, a live feed of bans and totals across the top](docs/images/map.webp)
 
-It reads fail2ban's log and, optionally, its control socket, Nginx Proxy Manager's access logs Cloudflare's firewall events and rules, and [CrowdSec](https://www.crowdsec.net), and it can block banned IPs at Cloudflare's edge. Everything is stored in a small SQLite database, and the page updates the moment fail2ban bans someone. One container, configured from one `.env` file.
+## Start here
 
-> **New to self-hosting?** The [complete setup guide](docs/SETUP-GUIDE.md) builds everything from scratch, one step at a time: Docker, a domain on Cloudflare with **Full (strict)** encryption, Nginx Proxy Manager, a router that only lets Cloudflare in (with [Cloudflare's IP ranges](#cloudflare-ip-ranges-for-your-router)), fail2ban and this dashboard.
+| You have | Follow |
+| --- | --- |
+| Nothing yet, or just some apps at home | The **[setup guide](docs/SETUP-GUIDE.md)**: from an empty server to a protected one, one step at a time, no experience needed. It sets up Docker, a domain on Cloudflare, Nginx Proxy Manager, your router, fail2ban and this dashboard |
+| fail2ban already running | The [quick start](#quick-start) below, then the **[deployment guide](docs/DEPLOYMENT.md)** for the extras |
+| The dashboard running | The **[user guide](docs/USER-GUIDE.md)**: what every screen shows |
+| Only curiosity | [Try it](#try-it-first) with made-up attacks |
 
-## Features
+## What it does
 
-- **Map:** a dot per attacking IP, coloured by what happened (red banned, amber failed attempts only, violet blocked at the Cloudflare edge), with a pulse on active bans and arcs to your home location. Zoom, pan and clustering, plus a live feed and the top countries.
-- **Info card:** location, network (ASN and owner), reverse DNS, the jails it hit with live countdowns, its timeline, the URLs and user agents it sent through Nginx Proxy Manager, Cloudflare events, and links to AbuseIPDB, Shodan, VirusTotal and ipinfo.
-- **Threats:** every IP or every event in a sortable list, filtered by country, attack type, service, jail, status and source, with search and CSV export. Filters live in the URL, so a filtered view can be bookmarked.
-- **Analytics:** bans and attempts over time, new versus returning attackers, a day-and-hour heatmap, top countries, networks, services, jails, attack types, repeat offenders, probed URLs, user agents and Cloudflare actions, for any range from an hour to all time, with everything exportable to one CSV file.
-- **Live:** new bans arrive over Server-Sent Events within seconds, with toasts; it falls back to polling if a proxy blocks the stream.
-- **Ban, ban permanently and unban** from the dashboard, in fail2ban and at Cloudflare together (with a login and the socket shared), in one jail or everywhere.
-- **Block at Cloudflare:** behind Cloudflare's proxy a firewall ban never matches the visitor, so the dashboard can copy each ban to Cloudflare as an IP Access Rule and lift it when the ban ends, or block an IP by hand from its card.
-- **CrowdSec** without a separate web UI: its alerts and the requests behind them, current decisions, the community blocklist and what it stopped, allowlists and engine health.
-- **Cloudflare's rules:** every IP access rule and custom rule, who made it, and which were left behind by a ban that has ended, with a button to remove them.
-- **Copy a report** for AbuseIPDB from any IP's card, with your own domains and addresses masked.
-- **How it works:** the **?** button shows how the systems fit together and which are connected. The same tour is [in the user guide](docs/USER-GUIDE.md#how-the-systems-work-together).
-- **Login** with a signed session cookie, a lockout after repeated failures, and an `auth.log` fail2ban itself can watch.
-- No external requests from your browser: fonts, map data and scripts are all served by the container.
+- **Shows who is attacking you, live.** A world map with a dot for every attacker, a live feed, and a card for each address: where it is, which provider it belongs to, what it tried and who blocks it.
+- **Bans with one click.** **BAN**, **BAN PERMANENTLY** and **UNBAN** work in fail2ban and at Cloudflare together, and **UNBAN** clears CrowdSec too.
+- **Stops attackers at Cloudflare.** Behind Cloudflare's proxy, a ban on your own server never matches the visitor. The dashboard can copy each ban to Cloudflare as an IP access rule, and remove it when the ban ends.
+- **CrowdSec without a separate web UI:** its alerts and the requests behind them, current decisions, the community blocklist and what it stopped, allowlists and engine health.
+- **Tidies Cloudflare's rules:** every IP access rule and custom rule, who made it, and which were left behind by a ban that has ended, with a button to remove them.
+- **Answers your questions.** Filter by country, service, attack type or jail, look at any period from an hour to all time, and export everything as CSV.
+- **Writes the abuse report** for [AbuseIPDB](https://www.abuseipdb.com), with your own domains and addresses masked.
+- **Knows your apps.** It recognises more than 30 services by their jail names, such as Jellyfin, Plex, Home Assistant, Nextcloud, Vaultwarden, Immich, Proxmox and SSH.
+- **Keeps your data at home.** Everything is in a small SQLite database on your server, behind a login with a lockout. Your browser loads nothing from other websites.
 
-## Documentation
+## How it works
 
-- **[Complete setup guide](docs/SETUP-GUIDE.md):** for beginners, from an empty server to everything working and tested: Docker, Cloudflare, Nginx Proxy Manager, router, fail2ban and the dashboard.
-- **[Deployment guide](docs/DEPLOYMENT.md):** installing step by step, connecting fail2ban's socket, Nginx Proxy Manager and Cloudflare, running behind a reverse proxy, Portainer, updating, backups and troubleshooting.
-- **[User guide](docs/USER-GUIDE.md):** what every screen shows and how to use it, with screenshots.
-- **[API reference](docs/API.md):** the JSON API the page uses.
+1. Someone opens one of your apps. The request goes to Cloudflare first, then to your router, which only lets Cloudflare in, and on to Nginx Proxy Manager, which hands it to the app and writes it in a log with the visitor's real address.
+2. fail2ban reads that log. After a few wrong passwords, or a request that only a scanner would make, it bans the address.
+3. Within seconds the dashboard copies the ban to Cloudflare, and shows you who it was, where they came from and what they tried.
+4. From then on Cloudflare turns the attacker away before anything reaches your home.
+
+The setup guide has [the longer version with a picture](docs/SETUP-GUIDE.md#1-how-it-works), and explains [whose address you see](docs/SETUP-GUIDE.md#whose-address-do-you-see). No Cloudflare or Nginx Proxy Manager? fail2ban and the dashboard work without them.
 
 ## Screenshots
 
@@ -55,9 +62,17 @@ docker compose up -d
 
 Open `http://<server-ip>:8070`. The first start downloads the free DB-IP location databases and reads fail2ban's whole log, rotated files included, so give it a minute.
 
-Not sure where fail2ban's log is, or want the socket, Nginx Proxy Manager, Cloudflare and a login set up too? Follow the [deployment guide](docs/DEPLOYMENT.md). Starting from scratch? Follow the [complete setup guide](docs/SETUP-GUIDE.md).
+Not sure where fail2ban's log is, or want the ban buttons, Nginx Proxy Manager, Cloudflare and a login too? The [deployment guide](docs/DEPLOYMENT.md) takes it from here.
 
-Want to look first? `docker run --rm -p 8070:8070 -e DEMO_MODE=true ghcr.io/dean1850/fail2ban-dashboard` runs it with made-up attacks.
+### Try it first
+
+This runs it with made-up attacks. It needs no fail2ban and touches nothing on your server:
+
+```bash
+docker run --rm -p 8070:8070 -e DEMO_MODE=true ghcr.io/dean1850/fail2ban-dashboard
+```
+
+Open `http://<server-ip>:8070`, and stop it with `Ctrl+C`.
 
 ## Connecting your setup
 
@@ -80,7 +95,7 @@ Without a password, keep the dashboard on your LAN or a VPN: it lists IP address
 
 ## Cloudflare IP ranges for your router
 
-Behind Cloudflare, your router should forward port 443 only from Cloudflare's addresses, so nobody can skip Cloudflare by connecting to your home address directly. These are the ranges Cloudflare publishes at [cloudflare.com/ips](https://www.cloudflare.com/ips/). The [setup guide](docs/SETUP-GUIDE.md#6-set-up-your-router-only-cloudflare-may-connect) shows how to use them, with ready-to-paste commands for a Ubiquiti EdgeRouter and pointers for pfSense, OPNsense and MikroTik.
+Behind Cloudflare, your router should forward port 443 only from Cloudflare's addresses, so nobody can skip Cloudflare by connecting to your home address directly. These are the ranges Cloudflare publishes at [cloudflare.com/ips](https://www.cloudflare.com/ips/). The [setup guide](docs/SETUP-GUIDE.md#6-set-up-your-router-only-cloudflare-may-connect) shows how to use them, with ready-to-paste commands for a Ubiquiti EdgeRouter, pointers for pfSense, OPNsense, UniFi and MikroTik, and a way out if your router can't do it.
 
 <details>
 <summary><b>IPv4</b> (15 ranges: what you need when your DNS record is an <code>A</code> record)</summary>
@@ -165,11 +180,11 @@ docker compose pull && docker compose up -d
 
 Coming from version 1, or want backups? See [Updating](docs/DEPLOYMENT.md#updating) and [Backups](docs/DEPLOYMENT.md#backups) in the deployment guide.
 
-## How it works
+## Under the hood
 
 A background thread follows `fail2ban.log` (and the NPM logs) the way `tail -F` does, surviving rotation, and stores bans, unbans, escalations and failed attempts in SQLite under `/data`. Every few seconds it asks fail2ban's socket for the current bans, polls Cloudflare every couple of minutes, and looks up location and reverse DNS for new addresses. When something changes it pushes an update to open pages. The page is plain HTML, CSS and JavaScript modules with [d3](https://d3js.org) for the map and charts; there's no build step.
 
-The JSON API the page uses is described in [docs/API.md](docs/API.md).
+The JSON API the page uses is described in the [API reference](docs/API.md).
 
 ## Images
 
@@ -177,9 +192,8 @@ Images for `linux/amd64` and `linux/arm64` are published to `ghcr.io/dean1850/fa
 
 | Tag | Built from |
 | --- | --- |
-| `latest` | the `main` branch |
-| `2.0.0`, `2.0` | release tags such as `v2.0.0` |
-| `sha-<commit>` | every commit to `main` |
+| `latest` | the newest version on `main` |
+| `sha-<commit>` | one commit on `main`, for example `sha-38cc20e`, if you want to stay on it |
 
 To build it yourself, uncomment `build: .` in `docker-compose.yml` and run `docker compose up -d --build`.
 
@@ -225,6 +239,10 @@ app/
 tests/               pytest suite
 docs/                setup guide, deployment guide, user guide, API reference, screenshots
 ```
+
+## Questions, ideas, problems
+
+[Open an issue](https://github.com/dean1850/fail2ban-dashboard/issues). Leave out your domain, addresses, tokens and passwords. If the dashboard is useful to you, a star helps others find it.
 
 ## Credits
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = "2.2.2"
+VERSION = "2.2.3"
 
 log = logging.getLogger("f2bd")
 

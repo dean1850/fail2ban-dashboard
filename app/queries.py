@@ -537,7 +537,7 @@ class Queries:
         states = self.f2b_cloudflare_unban()
         unfiltered = sorted(j for j, acts in states.items() if "unfiltered" in acts.values())
         off = sorted(j for j, acts in states.items() if "off" in acts.values())
-        guide = "The setup guide (docs/SETUP-GUIDE.md) shows how to fix it."
+        guide = "The deployment guide (docs/DEPLOYMENT.md) shows how to fix it."
         bug = (f"Its unban in {', '.join(unfiltered)} is fail2ban 1.1.0's, which can delete the wrong rule in "
                "Cloudflare (fixed in fail2ban 1.1.1).") if unfiltered else ""
         if self.rt.edge.enabled:

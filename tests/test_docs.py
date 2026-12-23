@@ -1,13 +1,15 @@
-"""Keep the setup guide honest: its Cloudflare ranges, fail2ban filters and jails must work.
+"""Keep the guides honest: their Cloudflare ranges, fail2ban files and links must work.
 
 The fail2ban checks run when F2B_SRC points at a fail2ban source checkout (see test_real_fail2ban.py).
 """
 
+import html
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 
@@ -15,6 +17,7 @@ from app.cf_ranges import CLOUDFLARE_RANGES
 
 ROOT = Path(__file__).resolve().parent.parent
 GUIDE = (ROOT / "docs" / "SETUP-GUIDE.md").read_text()
+DEPLOY = (ROOT / "docs" / "DEPLOYMENT.md").read_text()
 README = (ROOT / "README.md").read_text()
 F2B_SRC = os.environ.get("F2B_SRC")
 needs_f2b = pytest.mark.skipif(not F2B_SRC or not Path(F2B_SRC, "bin", "fail2ban-regex").exists(),
@@ -45,6 +48,37 @@ def test_edgerouter_commands_cover_every_range():
     v4 = re.findall(r"network-group Cloudflare network (\S+)", GUIDE)
     v6 = re.findall(r"ipv6-network-group Cloudflare6 ipv6-network (\S+)", GUIDE)
     assert v4 == V4 and v6 == V6
+
+
+def test_npms_own_check_covers_every_range():
+    """For routers that can't limit a port: NPM hangs up on everyone who isn't Cloudflare or at home."""
+    allowed = re.findall(r"^    (\S+/\d+) 1;$", heredoc(GUIDE, "http_top.conf"), re.M)
+    assert allowed == ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] + V4
+
+
+def anchors(doc: str) -> set[str]:
+    """The heading links GitHub makes: lower case, spaces to hyphens, no other punctuation."""
+    out: set[str] = set()
+    for title in re.findall(r"^#{1,6} (.+?)\s*$", re.sub(r"^ *```.*?^ *```", "", doc, flags=re.S | re.M), re.M):
+        text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", html.unescape(title))
+        slug = re.sub(r"[^\w\- ]", "", text.lower()).replace(" ", "-")
+        out.add(slug if slug not in out else f"{slug}-1")
+    return out
+
+
+@pytest.mark.parametrize("path", ["README.md", "docs/SETUP-GUIDE.md", "docs/DEPLOYMENT.md", "docs/USER-GUIDE.md", "docs/API.md"])
+def test_links_lead_somewhere(path):
+    doc = (ROOT / path).read_text()
+    links = re.findall(r"\]\(([^)\s]+)\)", doc) + re.findall(r'(?:src|href)="([^"]+)"', doc)
+    broken = []
+    for link in links:
+        if re.match(r"[a-z]+:", link):
+            continue
+        target, _, anchor = unquote(link).partition("#")
+        file = (ROOT / path).parent / target if target else ROOT / path
+        if not file.exists() or anchor and anchor not in anchors(file.read_text()):
+            broken.append(link)
+    assert not broken
 
 
 SAMPLE = """\
@@ -86,26 +120,46 @@ def test_guide_filters_match_npm_logs(tmp_path, name, expected):
 def test_guide_jails_load(tmp_path):
     conf = tmp_path / "conf"
     subprocess.run(["cp", "-r", str(Path(F2B_SRC, "config")), str(conf)], check=True)
-    for name in ("npm-auth", "npm-scan"):
+    # the LinuxServer.io image ships jail.conf with these two commented out, so jail.local must set them
+    stock = re.sub(r"^(banaction(?:_allports)? *=)", r"#\1", (conf / "jail.conf").read_text(), flags=re.M)
+    (conf / "jail.conf").write_text(stock)
+    for name in ("npm-auth", "npm-scan", "crowdsec-handoff"):
         (conf / "filter.d" / f"{name}.local").write_text(heredoc(GUIDE, f"filter.d/{name}.local"))
     logs = tmp_path / "npm"
     logs.mkdir()
     (logs / "proxy-host-1_access.log").write_text(SAMPLE)
+    (logs / "bans.log").write_text("")
     jail = heredoc(GUIDE, "jail.local").replace("/remotelogs/npm", str(logs))
     (conf / "jail.local").write_text(jail + "\n[sshd]\nenabled = false\n")
+    (conf / "jail.d").mkdir(exist_ok=True)
+    (conf / "jail.d" / "crowdsec.local").write_text(
+        heredoc(GUIDE, "jail.d/crowdsec.local").replace("/remotelogs/crowdsec", str(logs)))
     out = _f2b("fail2ban-client", "-c", str(conf), "-d")
     assert out.returncode == 0 and "ERROR" not in out.stdout + out.stderr, out.stdout + out.stderr
-    for jail_name, retries, ban in (("npm-auth", 5, "1d"), ("npm-scan", 1, "1w")):
+    for jail_name, retries, ban in (("npm-auth", 5, "1d"), ("npm-scan", 1, "1w"), ("crowdsec", 1, "4h")):
         assert f"['set', '{jail_name}', 'maxretry', {retries}]" in out.stdout
         assert f"['set', '{jail_name}', 'bantime', '{ban}']" in out.stdout
         assert "['chain', 'DOCKER-USER']" in out.stdout
 
 
+@needs_f2b
+def test_guide_reads_crowdsecs_bans(tmp_path):
+    """The lines CrowdSec writes with the guide's format, and the filter that reads them."""
+    assert '{{ now | date "2006-01-02T15:04:05Z07:00" }} crowdsec ban {{ .Value }} reason {{ .Scenario }}' in GUIDE
+    log = tmp_path / "bans.log"
+    log.write_text("2026-12-23T22:54:43Z crowdsec ban 198.51.100.7 reason crowdsecurity/http-probing\n"
+                   "2026-12-23T23:54:43+01:00 crowdsec ban 2001:db8::5 reason crowdsecurity/http-cve\n\n")
+    flt = tmp_path / "crowdsec-handoff.local"
+    flt.write_text(heredoc(GUIDE, "filter.d/crowdsec-handoff.local"))
+    out = _f2b("fail2ban-regex", "--print-all-matched", "--print-no-missed", str(log), str(flt))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert re.search(r"Lines: \d+ lines, 0 ignored, 2 matched", out.stdout), out.stdout
+
 
 def guide_unban_fix() -> str:
-    """The guide's dashboard-unban.local, as the heredoc in the guide writes it (list indent removed)."""
+    """The deployment guide's dashboard-unban.local, as its heredoc writes it (list indent removed)."""
     m = re.search(r"^( *)docker exec -i fail2ban sh -c '[^']*cloudflare-token\.d/dashboard-unban\.local' <<'EOF'\n"
-                  r"(.*?)\n\1EOF$", GUIDE, re.S | re.M)
+                  r"(.*?)\n\1EOF$", DEPLOY, re.S | re.M)
     assert m, "the guide lost its dashboard-unban.local heredoc"
     indent = m.group(1)
     lines = m.group(2).split("\n")
@@ -116,7 +170,7 @@ def guide_unban_fix() -> str:
 def test_guide_unban_fix_keeps_the_token_file():
     fix = guide_unban_fix()
     assert fix.startswith("[Definition]\n") and "[Init]" not in fix  # never touches cftoken/cfzone
-    assert "cloudflare-token.local'" not in GUIDE.replace("cloudflare-token.d/dashboard-unban.local'", "")
+    assert "cloudflare-token.local'" not in DEPLOY.replace("cloudflare-token.d/dashboard-unban.local'", "")
     assert " ;" not in fix  # fail2ban reads " ;" as the start of a comment
 
 

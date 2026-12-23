@@ -250,7 +250,7 @@ def test_fail2ban_cloudflare_action_detected(client):
 
     # fail2ban 1.1.0's unban (no -G) can delete the wrong rule
     [msg] = cf_warnings()
-    assert "fixed in fail2ban 1.1.1" in msg and "npm-jellyfin" in msg and "SETUP-GUIDE" in msg
+    assert "fixed in fail2ban 1.1.1" in msg and "npm-jellyfin" in msg and "DEPLOYMENT" in msg
     edge = client.get("/api/ip/1.2.3.4").json()["edge"]
     assert edge["f2b_action_jails"] == ["npm-jellyfin"] and edge["f2b_action_unban"] == "unfiltered"
     assert not edge["enabled"]

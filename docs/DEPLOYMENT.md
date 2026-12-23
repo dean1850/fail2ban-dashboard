@@ -1,8 +1,8 @@
 # Deployment guide
 
-This guide takes you from nothing to a running dashboard, then through the optional extras, putting it behind a reverse proxy, updating, backups and troubleshooting. For what each screen does once it's running, see the [user guide](USER-GUIDE.md).
+For people who already run fail2ban and want the dashboard. It covers installing it, the optional extras, putting it behind a reverse proxy, updating, backups and troubleshooting. For what each screen does once it's running, see the [user guide](USER-GUIDE.md).
 
-Starting from scratch, without fail2ban, Nginx Proxy Manager or Cloudflare yet? The [complete setup guide](SETUP-GUIDE.md) sets all of it up step by step, router included.
+Starting from scratch, without fail2ban, Nginx Proxy Manager or Cloudflare yet? The [setup guide](SETUP-GUIDE.md) builds all of it, one step at a time, router included.
 
 - [What you need](#what-you-need)
 - [Step 1: find fail2ban's log](#step-1-find-fail2bans-log)
@@ -13,11 +13,14 @@ Starting from scratch, without fail2ban, Nginx Proxy Manager or Cloudflare yet? 
   - [fail2ban's socket: live bans and the unban button](#fail2bans-socket-live-bans-and-the-unban-button)
   - [Nginx Proxy Manager's access logs](#nginx-proxy-managers-access-logs)
   - [Cloudflare firewall events](#cloudflare-firewall-events)
+  - [CrowdSec](#crowdsec)
   - [Blocking banned IPs at Cloudflare](#blocking-banned-ips-at-cloudflare)
+  - [fail2ban's own Cloudflare action](#fail2bans-own-cloudflare-action)
   - [Map, location and names](#map-location-and-names)
 - [Login and safety](#login-and-safety)
 - [Putting it behind Nginx Proxy Manager](#putting-it-behind-nginx-proxy-manager)
 - [Example: fail2ban and the dashboard in one compose file](#example-fail2ban-and-the-dashboard-in-one-compose-file)
+- [Dockhand](#dockhand)
 - [Portainer](#portainer)
 - [Without Docker](#without-docker)
 - [Updating](#updating)
@@ -66,7 +69,7 @@ curl -fsSLO https://raw.githubusercontent.com/dean1850/fail2ban-dashboard/main/d
 curl -fsSL https://raw.githubusercontent.com/dean1850/fail2ban-dashboard/main/.env.example -o .env
 ```
 
-`docker-compose.yml` runs the published image `ghcr.io/dean1850/fail2ban-dashboard:latest` and takes every setting from `.env`. You shouldn't need to edit it.
+`docker-compose.yml` runs the published image `ghcr.io/dean1850/fail2ban-dashboard:latest` and takes every setting from `.env`. You only need to edit it to connect [CrowdSec](#crowdsec).
 
 ## Step 3: fill in `.env`
 
@@ -113,6 +116,7 @@ Open `http://<server-ip>:8070`. The lights in the header show which sources work
 | **SOCKET** | Connected to fail2ban's control socket | Off until you share the socket, see [step 5](#fail2bans-socket-live-bans-and-the-unban-button) |
 | **GEO** | Location databases loaded | Still downloading, or no internet access |
 | **NPM** | Nginx Proxy Manager logs found | Off until you set `NPM_LOG_DIR` |
+| **CROWDSEC** | CrowdSec answered | Off until you set its password, see [CrowdSec](#crowdsec) |
 | **CF** | Cloudflare answered | Off until you set a token and zones |
 | **EDGE** | Banned IPs are being blocked at Cloudflare | Off until you set `CF_BLOCK`, see [blocking at Cloudflare](#blocking-banned-ips-at-cloudflare) |
 | **DNS** | Reverse DNS lookups running | Turned off with `RDNS_ENABLED=false` |
@@ -164,7 +168,7 @@ Cloudflare sets its own header, `CF-Connecting-IP`, and visitors can't fake it t
 real_ip_header CF-Connecting-IP;
 ```
 
-Then restart NPM (`docker restart <NPM container>`). NPM includes that file in every proxy host. If you added the same line to a proxy host's **Advanced** tab before, remove it there first: nginx refuses to start with it twice. Requests that don't come from Cloudflare keep their own address, because NPM only takes the header from Cloudflare's ranges and your LAN.
+Then restart NPM (`docker restart <NPM container>`). NPM includes that file in every proxy host. If you added the same line to a proxy host's own settings before (its gear icon, once called **Advanced**), remove it there first: nginx refuses to start with it twice. Requests that don't come from Cloudflare keep their own address, because NPM only takes the header from Cloudflare's ranges and your LAN.
 
 To check it worked, hover over the **NPM** light. After 50 or so requests from the internet it reads **visitor IPs look right**, or says what share of clients are Cloudflare addresses. Above 20% the dashboard also shows a warning.
 
@@ -172,8 +176,8 @@ To check it worked, hover over the **NPM** light. After 50 or so requests from t
 
 Blocks and challenges at Cloudflare's edge show up as violet dots. The Free plan works.
 
-1. In the Cloudflare dashboard go to **My Profile › API Tokens › Create Token › Create Custom Token**.
-2. Give it these permissions and, under Zone Resources, the zones you want:
+1. In Cloudflare, select your profile icon (top right) › **Settings**. In the window that opens, under **User settings**, go to **API credentials › API tokens** and select **Create token**.
+2. Give it a name. Under **Policies**, select **Start from scratch › Start with a Zone policy**, choose the domains you want, and set these permissions:
 
    | Permission | For |
    | --- | --- |
@@ -181,19 +185,20 @@ Blocks and challenges at Cloudflare's edge show up as violet dots. The Free plan
    | **Zone › Firewall Services › Edit** | listing and removing IP access rules (**Read** only lists them) |
    | **Zone › Zone WAF › Read** | listing your custom rules |
 
-3. Put the token in `CF_API_TOKEN` and the zone IDs (on each domain's Overview page) in `CF_ZONE_IDS`, comma-separated.
+3. Leave **Token expiration** at **No expiration**, select **Continue to summary**, then **Create token**. Copy it now: Cloudflare shows it only once.
+4. Put the token in `CF_API_TOKEN` and the zone IDs (in the API section of each domain's Overview page) in `CF_ZONE_IDS`, comma-separated.
 
 The dashboard fetches up to the last 24 hours on first start (as far back as your plan keeps), then polls every 2 minutes. If the CF light stays amber, its tooltip shows Cloudflare's error message.
 
 The same token fills **THREATS › CLOUDFLARE** with every IP access rule and custom rule in those zones. A rule marked **LEFTOVER** was made for a ban that has since ended; **REMOVE** (with a login) deletes it. This works with `CF_BLOCK` off.
 
-If a permission is missing, everything else still works, and that list names the one to add. Edit the token in Cloudflare (**My Profile › API Tokens**). Its value stays the same, so nothing changes in `.env`, and the dashboard notices within 5 minutes. When nothing is missing, the token's summary in Cloudflare lists `Analytics: Read`, `Firewall Services: Edit` and `Zone WAF: Read` for your domain.
+If a permission is missing, everything else still works, and that list names the one to add. Edit that token in Cloudflare, in the same place where you made it. Its value stays the same, so nothing changes in `.env`, and the dashboard notices within 5 minutes. When nothing is missing, the token's summary in Cloudflare lists `Analytics: Read`, `Firewall Services: Edit` and `Zone WAF: Read` for your domain.
 
 If fail2ban has a Cloudflare token of its own, that is a different one. The permissions have to be on the token in `CF_API_TOKEN`.
 
 ### CrowdSec
 
-The dashboard can show everything the CrowdSec web UI shows, so you don't need to run both.
+The dashboard can show everything the CrowdSec web UI shows, so you don't need to run both. No CrowdSec yet? The setup guide [adds it in about 15 minutes](SETUP-GUIDE.md#11-optional-add-crowdsec).
 
 1. **The login.** The dashboard signs in to CrowdSec as a "machine". If you ran a CrowdSec web UI, you already have one: the `AGENT_USERNAME` and `AGENT_PASSWORD` on the `crowdsec` container. Otherwise make one with a password of your own:
 
@@ -217,7 +222,7 @@ The dashboard can show everything the CrowdSec web UI shows, so you don't need t
 
    The dashboard looks for CrowdSec at `http://crowdsec:8080`. If yours has another name or port, set `CROWDSEC_URL`. It must be CrowdSec itself: the address and login of a CrowdSec web UI don't work here.
 
-4. **`docker-compose.yml`:** remove the `#` from the `networks:` lines (both places), then run `docker compose up -d`.
+4. **`docker-compose.yml`:** remove the `#` from the `networks:` lines (both places), or let `sed -i 's/^#//' docker-compose.yml` do it. Then run `docker compose up -d`.
 
 The **CROWDSEC** light turns green, and the container's log says `CrowdSec: connected`. If it stays amber, its tooltip says what to change (see [Troubleshooting](#troubleshooting)).
 
@@ -234,7 +239,7 @@ Behind Cloudflare's proxy, a fail2ban ban doesn't stop the banned visitor. fail2
 With `CF_BLOCK=auto`, the dashboard copies each ban to Cloudflare as an [IP Access Rule](https://developers.cloudflare.com/waf/tools/ip-access-rules/), so Cloudflare turns the visitor away before anything reaches your server, and it removes the rule when fail2ban lifts the ban. fail2ban's own ban stays as well, for anyone who connects to your server directly. The Free plan works.
 
 1. First make sure NPM logs real visitor addresses (see [above](#behind-cloudflare-log-the-visitors-address-not-cloudflares)). Otherwise you'd be blocking whatever address NPM was told.
-2. In Cloudflare, edit the API token you made for the firewall events (**My Profile › API Tokens**) and add the permission **Zone › Firewall Services › Edit** for the same zones.
+2. In Cloudflare, edit the API token you made for the [firewall events](#cloudflare-firewall-events) and add the permission **Zone › Firewall Services › Edit** for the same zones.
 3. Put your own public address, and any uptime monitors, in `IGNORE_IPS`. The dashboard never blocks those at Cloudflare.
 4. Add to `.env`:
 
@@ -263,11 +268,93 @@ How it behaves:
 - **Changing `CF_BLOCK_MODE`** replaces the dashboard's existing rules with ones in the new mode.
 - **Turning it off:** `CF_BLOCK=off` stops all changes and leaves the rules in Cloudflare. To clear the automatic ones, set `CF_BLOCK=manual` for a few minutes first, or delete the rules whose note starts with `fail2ban-dashboard` from IP Access Rules in Cloudflare's dashboard.
 
-**Already using fail2ban's own `cloudflare-token` action** in a jail? Use one or the other, not both. You can keep it: the setup guide's [small extra file](SETUP-GUIDE.md#keep-fail2bans-action) makes an unban, including one from the dashboard, delete exactly that address's rule, and keeps the rules when fail2ban restarts. Or [switch to the dashboard's blocking](SETUP-GUIDE.md#or-switch-to-the-dashboards-blocking). fail2ban 1.1.0's own copy of the action can delete the wrong rule when it unbans; fail2ban 1.1.1 and the LinuxServer.io image's copy are fixed. The dashboard reads each Cloudflare action's unban over the socket and warns if it is the broken one, if it is switched off, or if `CF_BLOCK` is on as well.
+**Already using fail2ban's own `cloudflare-token` action** in a jail? Use one or the other, not both. See [fail2ban's own Cloudflare action](#fail2bans-own-cloudflare-action).
 
-Some addresses are shared. Cloudflare's WARP VPN and iCloud Private Relay send many people's traffic out of the same Cloudflare-owned addresses (network AS13335, for example 104.28.x.x). Those aren't Cloudflare's proxy: Cloudflare itself sees them as the visitor, so blocking one does block the attacker, along with anyone else using that address at the time. If that worries you, set `CF_BLOCK_MODE=managed_challenge`. App clients, such as Jellyfin's or Home Assistant's, can't answer a challenge, though.
+Some addresses are shared. Cloudflare's WARP VPN and Apple's iCloud Private Relay send many people's traffic out of the same addresses, and some of those belong to Cloudflare (network AS13335, often starting with `104.28.`). They aren't Cloudflare's proxy: Cloudflare itself sees them as the visitor, so blocking one does block the attacker, along with anyone else using that address at the time. If that worries you, set `CF_BLOCK_MODE=managed_challenge`. App clients, such as Jellyfin's or Home Assistant's, can't answer a challenge, though.
 
 Attackers who find your server's own address can skip Cloudflare altogether. fail2ban's firewall ban still catches those. To shut that door, accept web traffic (ports 80 and 443) only from [Cloudflare's ranges](SETUP-GUIDE.md#cloudflares-ip-ranges) and your LAN, or use a Cloudflare Tunnel so no port needs to be open. The setup guide shows how [on your router](SETUP-GUIDE.md#6-set-up-your-router-only-cloudflare-may-connect). Keep a way in that doesn't go through Cloudflare, such as your LAN or a VPN, before you change firewall rules.
+
+### fail2ban's own Cloudflare action
+
+fail2ban comes with its own Cloudflare action, `cloudflare-token`. If a jail's `action =` line in your `jail.local` includes it, fail2ban already copies that jail's bans to Cloudflare. Its token and zone ID are usually in `action.d/cloudflare-token.local`. Nothing on this page changes that file.
+
+You can keep using it, or let the dashboard do the job instead (`CF_BLOCK`). Use one, not both.
+
+**Is your unban the broken one?** fail2ban 1.1.0's own copy of the action has a bug. When it lifts a ban, its search for the rule isn't filtered, so it deletes the first rule in your Cloudflare list, which can belong to another address or be one you made yourself. fail2ban 1.1.1 fixes it. The LinuxServer.io image replaces the action with its own copy, which already has the fix. The dashboard reads the action's unban over fail2ban's socket and shows a warning if yours is the broken one or is switched off.
+
+#### Keep fail2ban's action
+
+Add one small file next to your token file. With it:
+
+- **Unbanning removes that address's rule, and nothing else.** That includes pressing **UNBAN** in the dashboard. It only deletes a rule whose note is that jail's (`Fail2Ban <jail>`), so a rule you made yourself for the same address stays. It works the same for IPv6 addresses. (The stock action's IPv6 search uses a filter that Cloudflare's API documentation doesn't list.)
+- **Restarts leave your Cloudflare rules alone.** Normally fail2ban lifts every ban when it stops, which deletes every rule, then adds them all back when it starts. With many long or permanent bans that's a lot of requests, and Cloudflare limits how many it accepts. With the file, fail2ban leaves the rules in place when it stops, and sends the bans again when it starts. Cloudflare ignores any it already has.
+
+1. Create the file. Copy the whole block, from `docker` to the final `EOF`:
+
+   ```bash
+   docker exec -i fail2ban sh -c 'mkdir -p /config/fail2ban/action.d/cloudflare-token.d && cat > /config/fail2ban/action.d/cloudflare-token.d/dashboard-unban.local' <<'EOF'
+   [Definition]
+   # From the fail2ban-dashboard deployment guide. Your token and zone stay in cloudflare-token.local.
+   # Leave the Cloudflare rules in place when fail2ban stops. It sends the bans again when it starts.
+   actionflush = true
+   # Delete this jail's rule for the address only (IPv6 too).
+   actionunban = curl -s -G "<_cf_api_url>" <_cf_api_prms> --data-urlencode "configuration.value=<ip>" --data-urlencode "mode=<cfmode>" --data-urlencode "notes=<notes>" --data-urlencode "per_page=100" |
+                 python3 -c 'import json, sys; [print(r["id"]) for r in json.load(sys.stdin).get("result") or [] if r.get("notes") == sys.argv[1]]' "<notes>" |
+                 while read -r id; do curl -s -X DELETE "<_cf_api_url>/$id" <_cf_api_prms>; done
+   EOF
+   ```
+
+2. Reload fail2ban:
+
+   ```bash
+   docker exec fail2ban fail2ban-client reload
+   ```
+
+3. Update the dashboard (`docker compose pull` and `docker compose up -d` in its folder) so it knows about the file.
+
+✅ **Check:** the dashboard's warning about fail2ban's Cloudflare action is gone, and a banned address's IP card ends with **Unbanning removes it there too**. To see it work, ban a test address (`198.51.100.77` is set aside for documentation, so it's never a real visitor). Put your jail's name in place of `YOUR-JAIL`:
+
+```bash
+docker exec fail2ban fail2ban-client set YOUR-JAIL banip 198.51.100.77
+```
+
+In Cloudflare, **Security › Security rules** now lists `198.51.100.77` with the note `Fail2Ban YOUR-JAIL`. Open `#map?ip=198.51.100.77` in the dashboard, press **UNBAN** next to the jail, then refresh Cloudflare: the rule is gone.
+
+Good to know:
+
+- To remove the file again, delete it and reload fail2ban: `docker exec fail2ban rm /config/fail2ban/action.d/cloudflare-token.d/dashboard-unban.local`.
+- `fail2ban-client unban --all` lifts bans the same way a stop does, so it leaves their rules in Cloudflare. Unban addresses one at a time, as the dashboard does, to remove their rules.
+- Not using the LinuxServer.io image? fail2ban's folder is usually `/etc/fail2ban`. Create `/etc/fail2ban/action.d/cloudflare-token.d/dashboard-unban.local` with the lines between `<<'EOF'` and `EOF`, using `sudo`, then run `sudo fail2ban-client reload`.
+
+#### Or switch to the dashboard's blocking
+
+1. If the dashboard warns that your action's unban is fail2ban 1.1.0's, first add the file from [Keep fail2ban's action](#keep-fail2bans-action) and reload. Otherwise the next step would run the broken unban once for every banned address.
+2. In `jail.local`, delete the `cloudflare-token` line, keeping the rest of the `action =` setting. For example, change
+
+   ```ini
+   action = %(action_)s
+            cloudflare-token
+   ```
+
+   to
+
+   ```ini
+   action = %(action_)s
+   ```
+
+3. Reload fail2ban:
+
+   ```bash
+   docker exec fail2ban fail2ban-client reload
+   ```
+
+   ✅ **Check:** `docker exec fail2ban fail2ban-client get YOUR-JAIL actions` no longer lists `cloudflare-token`.
+
+4. Turn on [the dashboard's blocking](#blocking-banned-ips-at-cloudflare): the token's permission, `IGNORE_IPS` and `CF_BLOCK=auto`. Then run `docker compose up -d` in the dashboard's folder.
+
+When fail2ban lets go of the action, its normal unban deletes the rules it made. The dashboard then adds its own for every address that is still banned, within ten minutes. If you added the file in step 1, fail2ban's rules stay instead (their note reads `Fail2Ban <jail>`). The dashboard never changes rules it didn't make, and its IP card labels them **made by fail2ban's own Cloudflare action**. Delete them in Cloudflare when you're ready, and the dashboard adds its own in their place.
+
+If the dashboard warned about fail2ban 1.1.0's unban, also check **Security › Security rules** for rules of your own that it may have deleted earlier, and add back any that are missing.
 
 ### Map, location and names
 
@@ -377,7 +464,18 @@ services:
     restart: unless-stopped
 ```
 
-Put `DASHBOARD_PASSWORD=...` in a `.env` file next to it. The paths on the right-hand side of the dashboard's volumes are fixed: `/logs`, `/var/run/fail2ban`, `/npm-logs` and `/data`.
+This fail2ban image doesn't say how to ban, and stops at the first jail you switch on without it. Put `banaction = iptables-multiport` and `banaction_allports = iptables-allports` under `[DEFAULT]` in your `jail.local`.
+
+Put `DASHBOARD_PASSWORD=...` in a `.env` file next to the compose file. The paths on the right-hand side of the dashboard's volumes are fixed: `/logs`, `/var/run/fail2ban`, `/npm-logs` and `/data`.
+
+## Dockhand
+
+1. Create a stack named `fail2ban-dashboard` and paste [docker-compose.yml](../docker-compose.yml) into its editor.
+2. Paste your filled-in `.env` into the stack's environment variables.
+3. Write every folder in full, starting with `/`. A relative one like `./data` may end up inside Dockhand's own folder. Set `DATA_PATH` too, for example `/home/you/fail2ban-dashboard/data`.
+4. Deploy the stack.
+
+With CrowdSec in another stack, `CROWDSEC_NETWORK` is usually that stack's name followed by `_default`. `docker network ls` lists them all.
 
 ## Portainer
 
@@ -450,7 +548,7 @@ docker image prune -f      # optional: remove the old image
 
 Your data stays in the data folder. New settings are listed in [.env.example](../.env.example); compare it with your `.env` after an update.
 
-To stay on a known version, replace `latest` in `docker-compose.yml` with a release tag (`2.0.0`, or `2.0` for its fixes) once releases are published, or with a commit tag such as `sha-300cda5`. All the tags are on the [package page](https://github.com/dean1850/fail2ban-dashboard/pkgs/container/fail2ban-dashboard).
+To stay on a known version, replace `latest` in `docker-compose.yml` with a commit tag such as `sha-38cc20e`. All the tags are on the [package page](https://github.com/dean1850/fail2ban-dashboard/pkgs/container/fail2ban-dashboard).
 
 **Upgrading from version 1:** version 2 stores its data in `DATA_PATH`, so replace `docker-compose.yml` with the new one and add the new settings from `.env.example` to your `.env`. `FAIL2BAN_LOG_DIR` and `TZ` keep working as before.
 
@@ -497,6 +595,7 @@ docker compose exec fail2ban-dashboard ls -l /logs /var/run/fail2ban /npm-logs
 | LOG light amber, tooltip says `/logs/fail2ban.log not found` | `FAIL2BAN_LOG_DIR` doesn't point at the folder holding `fail2ban.log`. It must be the folder, not the file. Fix it and run `docker compose up -d` |
 | `docker compose up` says `Set FAIL2BAN_LOG_DIR in .env` | `.env` is missing or not in the same folder as `docker-compose.yml` |
 | Times are a few hours off | `TZ` doesn't match fail2ban's. Set the same time zone in both |
+| fail2ban doesn't start: `Bad value substitution` and `banaction` in its log | The LinuxServer.io image leaves these two unset. Add `banaction = iptables-multiport` and `banaction_allports = iptables-allports` under `[DEFAULT]` in `jail.local` |
 | Bans show up but no failed attempts | fail2ban's log level is `NOTICE` or higher, so it doesn't write the `Found` lines. Set `loglevel = INFO` under `[Definition]` in `fail2ban.local` and restart fail2ban |
 | Nothing appears although fail2ban bans | Verbosity `-vvv` or higher leaves the date off log lines. Use `VERBOSITY=-vv` or less |
 | SOCKET light off: `no socket at /var/run/fail2ban/fail2ban.sock` | The socket folder isn't shared. Check `ls -l <FAIL2BAN_RUN_DIR>` on the host lists `fail2ban.sock`. For the LinuxServer.io image, fail2ban must have been recreated after adding the `/var/run/fail2ban` volume |
@@ -511,7 +610,7 @@ docker compose exec fail2ban-dashboard ls -l /logs /var/run/fail2ban /npm-logs
 | CROWDSEC light amber: `login refused` | `CROWDSEC_USER` and `CROWDSEC_PASSWORD` must be the `AGENT_USERNAME` and `AGENT_PASSWORD` of the CrowdSec container, not a web UI's login |
 | Warning that banned IPs belong to Cloudflare, or that NPM requests show Cloudflare addresses | Your apps or NPM log Cloudflare's address instead of the visitor's. Set up real-IP, see [Behind Cloudflare](#behind-cloudflare-log-the-visitors-address-not-cloudflares) |
 | EDGE light amber, or a warning that Cloudflare refused to manage IP Access Rules | The tooltip shows Cloudflare's error. Usually the token lacks **Zone › Firewall Services › Edit** (with `CF_ACCOUNT_ID`: **Account › Account Firewall Access Rules › Edit**). After fixing the token, restart the container or block an IP by hand to try again at once |
-| Warning about fail2ban's own Cloudflare action | Either `CF_BLOCK` is on as well (use one), or the action's unban is fail2ban 1.1.0's or switched off. The [setup guide](SETUP-GUIDE.md#already-using-fail2bans-own-cloudflare-action) has the fix for each |
+| Warning about fail2ban's own Cloudflare action | Either `CF_BLOCK` is on as well (use one), or the action's unban is fail2ban 1.1.0's or switched off. See [fail2ban's own Cloudflare action](#fail2bans-own-cloudflare-action) for each fix |
 | A banned IP isn't blocked at Cloudflare | Open its card: the **Cloudflare block** section says why, for example a private or `IGNORE_IPS` address, a jail not in `CF_BLOCK_JAILS`, or Cloudflare's refusal |
 | Header shows POLLING instead of LIVE | A proxy between you and the dashboard buffers the event stream. Turn off response buffering for `/api/stream`. The page still refreshes every `REFRESH_SECONDS` |
 | "Too many failed attempts" at login | Wait 15 minutes, or restart the container with `docker compose restart` |

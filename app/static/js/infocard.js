@@ -153,7 +153,7 @@ function blockedBy(d) {
     rows.push(row('Cloudflare', on, text));
   }
   const notes = [];
-  if (act.length && { off: 1, unfiltered: 1 }[e.f2b_action_unban]) notes.push(e.f2b_action_unban === 'off' ? "fail2ban's Cloudflare action has its unban switched off, so unbanning leaves the rule at Cloudflare." : "fail2ban's Cloudflare action is version 1.1.0's, whose unban can delete the wrong rule: see the setup guide.");
+  if (act.length && { off: 1, unfiltered: 1 }[e.f2b_action_unban]) notes.push(e.f2b_action_unban === 'off' ? "fail2ban's Cloudflare action has its unban switched off, so unbanning leaves the rule at Cloudflare." : "fail2ban's Cloudflare action is version 1.1.0's, whose unban can delete the wrong rule: see the deployment guide.");
   if (act.length && !e.enabled && !rule && e.cloudflare_events && !e.f2b_action_jails?.length) notes.push("This ban is only in your server's firewall, which visitors coming through Cloudflare bypass. Set CF_BLOCK=auto to block them there too.");
   return h('section', { class: 'dr-sum' }, h('h3', { class: 'dr-t' }, 'BLOCKED BY'), h('div', { class: 'bl' }, rows), notes.map((n) => h('div', { class: 'callout' }, n)));
 }

@@ -29,8 +29,8 @@ def explain(exc: CloudflareAPIError, permission: str) -> str:
     said = str(exc)[:150]
     if not exc.auth:
         return said
-    return (f"the token in CF_API_TOKEN isn't allowed to read them ({said}). In Cloudflare, go to "
-            f"My Profile › API Tokens, edit that token and add {permission}")
+    return (f"the token in CF_API_TOKEN isn't allowed to read them ({said}). In Cloudflare, go to your "
+            f"profile icon › Settings › API credentials › API tokens, edit that token and add {permission}")
 
 
 class CloudflareRules:

@@ -1,12 +1,13 @@
 # User guide
 
-How to use the dashboard once it's running. To install it, see the [deployment guide](DEPLOYMENT.md). The screenshots come from demo mode, so the addresses are from the documentation ranges and the domains are `example.com`.
+How to use the dashboard once it's running. To install it, see the [setup guide](SETUP-GUIDE.md) (from scratch) or the [deployment guide](DEPLOYMENT.md) (fail2ban already runs). The screenshots come from demo mode, so the addresses are from the documentation ranges and the domains are `example.com`.
 
 - [How the systems work together](#how-the-systems-work-together)
 - [Signing in](#signing-in)
 - [The header](#the-header)
 - [Map](#map)
 - [IP card](#ip-card)
+- [What the network tells you](#what-the-network-tells-you)
 - [Banning and unbanning](#banning-and-unbanning)
 - [Threats](#threats)
 - [Analytics](#analytics)
@@ -126,7 +127,7 @@ At the top: the country's flag, the address with a **copy** button, and its stat
 
 The top of the card is the summary:
 
-- **Who and what:** place, network owner, reverse DNS name, the kinds of attack and how much it did.
+- **Who and what:** place, [network](#what-the-network-tells-you), reverse DNS name, the kinds of attack and how much it did.
 - **Blocked by:** whether fail2ban, CrowdSec and Cloudflare block it right now, and for how long.
 - **BAN** blocks the IP in fail2ban and at Cloudflare in one go. It picks a jail that also blocks at Cloudflare, and the confirmation says for how long and lets you choose another jail.
 - **BAN PERMANENTLY** does the same with no end: the IP stays blocked until you press **UNBAN**.
@@ -148,6 +149,19 @@ Everything else is in sections that open with a click. The browser remembers whi
 ![The card with its CrowdSec and Requests sections open](images/card-requests.webp)
 
 Close the card with **✕**, the **Esc** key, or a click outside it. The address is part of the page's URL (`#map?ip=203.0.113.3`), so you can bookmark a card or send the link to someone who has access.
+
+## What the network tells you
+
+The network, next to the place, is the provider that owns the address. It's the attacker's own provider, even if your router only lets Cloudflare in: Cloudflare passes the visitor's address along, and your logs record that one ([more about this](SETUP-GUIDE.md#whose-address-do-you-see)).
+
+| The network is | It's usually |
+| --- | --- |
+| **A hosting company**, such as Google Cloud, Microsoft, DigitalOcean or OVH, or one you have never heard of | A server that someone rented, or broke into. The company isn't attacking you, but it can act on a report: use **COPY REPORT** |
+| **A home or mobile provider** | An infected computer or camera, or a real person. Check that it isn't you or your family before you ban it for good |
+| **Cloudflare**, without the **☁ CLOUDFLARE IP** badge | Someone using Cloudflare's VPN (WARP) or Apple's iCloud Private Relay. Many people share such an address |
+| **Cloudflare**, with the badge | Cloudflare itself. Your logs record Cloudflare instead of the visitor: see [how to fix it](DEPLOYMENT.md#behind-cloudflare-log-the-visitors-address-not-cloudflares) |
+
+It says where an attack came from on the internet, not who is behind it.
 
 ## Banning and unbanning
 
@@ -179,9 +193,7 @@ The **THREATS** tab lists everything in the time range, filtered any way you lik
 
 ![Threat list showing IPs banned right now for brute force, with filters above](images/threats.webp)
 
-**IPs** shows one row per address: whether it's banned now (red dot), where it is, its network, the services and attack types involved, its bans, failures and edge events, when it was last seen and when its ban ends. A **CF** tag next to the address marks one of Cloudflare's own addresses, and **⊘ EDGE** one that Cloudflare is blocking right now.
-
-**LISTED** marks one on CrowdSec's community blocklist.
+**IPs** shows one row per address: whether it's banned now (red dot), where it is, its network, the services and attack types involved, its bans, failures and edge events, when it was last seen and when its ban ends. Tags next to the address: **⊘ EDGE** means Cloudflare is blocking it right now, **LISTED** that it's on CrowdSec's community blocklist, and **CF** that it's one of Cloudflare's own addresses.
 
 **ALERTS** (with CrowdSec connected) shows what CrowdSec caught: the rule that was broken, the IP, the site and the result. **BANNED** counts down to the end of CrowdSec's decision, and **RECORDED ONLY** means CrowdSec noted it without banning.
 
