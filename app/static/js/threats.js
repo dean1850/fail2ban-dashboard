@@ -1,7 +1,7 @@
 // THREATS tab: filterable IP and event tables with faceted filters, hash-persisted state.
 import { get } from './api.js';
 import { state, parseHash, patchHash, sourceOn } from './state.js';
-import { h, $, flag, fmtNum, agoEl, cdEl, fmtTime, ACTION_CLASS, debounce, csvCell, downloadText, ipLink } from './util.js';
+import { h, $, flag, fmtNum, plural, agoEl, cdEl, fmtTime, ACTION_CLASS, debounce, csvCell, downloadText, ipLink } from './util.js';
 import { C } from './charts.js';
 import { openIp } from './infocard.js';
 import { toast } from './toast.js';
@@ -57,7 +57,7 @@ export async function refresh(more = false) {
       const d = await get('api/cf-rules');
       if (my !== seq) return;
       items = d.items || []; total = items.length;
-      drawFilters(); $('#th-total').textContent = `${fmtNum(total)} rules`; $('#th-more').hidden = true;
+      drawFilters(); $('#th-total').textContent = d.checked ? plural(total, 'rule') : ''; $('#th-more').hidden = true;
       return drawCloudflare($('#th-table'), d, F.q, () => refresh());
     }
     const d = await get(VIEWS[F.view][0], query({ limit: more ? PAGE : Math.min(1000, limit), offset: more ? items.length : 0 }));

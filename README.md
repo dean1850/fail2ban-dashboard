@@ -70,7 +70,7 @@ Only fail2ban's log is required. Everything else is optional, and each source li
 | [Nginx Proxy Manager](docs/DEPLOYMENT.md#nginx-proxy-managers-access-logs) | The URLs, user agents and status codes behind each attack | `NPM_LOG_DIR` |
 | [Cloudflare](docs/DEPLOYMENT.md#cloudflare-firewall-events) | Blocks and challenges at Cloudflare's edge (Free plan works) | `CF_API_TOKEN`, `CF_ZONE_IDS` |
 | [Blocking at Cloudflare](docs/DEPLOYMENT.md#blocking-banned-ips-at-cloudflare) | Banned IPs blocked at Cloudflare's edge too, where a firewall ban can't reach them | `CF_BLOCK` |
-| [CrowdSec](docs/DEPLOYMENT.md#crowdsec) | Alerts, decisions, the community blocklist and engine health | `CROWDSEC_URL`, `CROWDSEC_PASSWORD`, `CROWDSEC_NETWORK` |
+| [CrowdSec](docs/DEPLOYMENT.md#crowdsec) | Alerts, decisions, the community blocklist and engine health | `CROWDSEC_PASSWORD`, `CROWDSEC_NETWORK` |
 | [Login](docs/DEPLOYMENT.md#login-and-safety) | A password, and the ban and unban buttons | `DASHBOARD_PASSWORD` |
 | [Home location](docs/DEPLOYMENT.md#map-location-and-names) | Arcs from each attacker to you | `HOME_LAT`, `HOME_LON` |
 
@@ -145,7 +145,7 @@ All settings go in `.env`; [.env.example](.env.example) lists them with explanat
 | `CF_BLOCK_MODE` | `block` | What Cloudflare does with them: `block` or `managed_challenge` |
 | `CF_BLOCK_JAILS` | – | Only copy bans from these jails (comma-separated) |
 | `CF_ACCOUNT_ID` | – | One rule per IP on the account instead of one per zone |
-| `CROWDSEC_URL` | – | CrowdSec's API, for example `http://crowdsec:8080` |
+| `CROWDSEC_URL` | `http://crowdsec:8080` | The address of CrowdSec itself, not of its web UI |
 | `CROWDSEC_USER` / `CROWDSEC_PASSWORD` | `crowdsec-web-ui` / – | A CrowdSec machine login (its `AGENT_USERNAME` and `AGENT_PASSWORD`) |
 | `CROWDSEC_NETWORK` | – | The Docker network CrowdSec is on |
 | `CROWDSEC_METRICS_URL` | port `6060` on the same host | CrowdSec's metrics, or `off` |

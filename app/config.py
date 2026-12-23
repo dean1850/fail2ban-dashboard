@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 
 log = logging.getLogger("f2bd")
 
@@ -75,6 +75,7 @@ def _timezone() -> ZoneInfo:
         return ZoneInfo("UTC")
 
 
+CROWDSEC_DEFAULT_URL = "http://crowdsec:8080"  # its container's name, on its own Docker network
 CF_BLOCK_POLICIES = ("off", "manual", "auto")
 CF_BLOCK_MODES = ("block", "managed_challenge", "js_challenge", "challenge")
 
@@ -221,6 +222,8 @@ def _url(name: str) -> str:
 
 def load_settings() -> Settings:
     data_dir = Path(_str("DATA_DIR", "/data"))
+    crowdsec_password = os.environ.get("CROWDSEC_PASSWORD", "").strip()
+    crowdsec_url = _url("CROWDSEC_URL") or (CROWDSEC_DEFAULT_URL if crowdsec_password else "")
     demo = _bool("DEMO_MODE", False)
     log_file = Path(_str("F2B_LOG_FILE", "/logs/fail2ban.log"))
     npm_dir = Path(_str("NPM_LOG_PATH", "/npm-logs"))
@@ -261,10 +264,10 @@ def load_settings() -> Settings:
         cf_block_jails=[j.lower() for j in _list("CF_BLOCK_JAILS")],
         cf_account_id=_str("CF_ACCOUNT_ID"),
         cf_block_sync_minutes=_int("CF_BLOCK_SYNC_MINUTES", 10, minimum=2),
-        crowdsec_url=_url("CROWDSEC_URL"),
+        crowdsec_url=crowdsec_url,
         crowdsec_user=_str("CROWDSEC_USER", "crowdsec-web-ui") or "crowdsec-web-ui",
-        crowdsec_password=os.environ.get("CROWDSEC_PASSWORD", "").strip(),
-        crowdsec_metrics_url=_metrics_url(_url("CROWDSEC_URL")),
+        crowdsec_password=crowdsec_password,
+        crowdsec_metrics_url=_metrics_url(crowdsec_url),
         crowdsec_poll_seconds=_int("CROWDSEC_POLL_SECONDS", 30, minimum=5),
         jail_labels=parse_jail_labels(_str("JAIL_LABELS")),
         refresh_seconds=_int("REFRESH_SECONDS", 10, minimum=2),

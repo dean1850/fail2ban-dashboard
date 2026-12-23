@@ -15,10 +15,12 @@ Alerts are copied into the dashboard's database, so they outlive CrowdSec's own 
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import logging
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -41,6 +43,15 @@ ALLOWLIST_SECONDS = 600
 METRICS_SECONDS = 60
 MAX_REQUESTS = 50  # requests kept per alert
 STOPPED_MAX_AGE = 6 * 3600  # older log lines may predate the blocker, so they aren't counted
+
+# what the header light, the warning and the log say when the settings are off
+WRONG_ADDRESS = ("the address in CROWDSEC_URL isn't CrowdSec's ({why}). Use CrowdSec itself, normally "
+                 "http://crowdsec:8080, not its web UI")
+WRONG_LOGIN = ("login refused. CROWDSEC_USER and CROWDSEC_PASSWORD must be a CrowdSec machine login (the AGENT_USERNAME "
+               "and AGENT_PASSWORD on its container), not the web UI's")
+NO_ANSWER = "no answer from {host} ({why}). For CrowdSec in Docker, use http://crowdsec:8080 over its own network"
+NO_SUCH_HOST = ("can't find \"{host}\". Is it running, and is the dashboard on its Docker network (the networks lines "
+                "in docker-compose.yml)?")
 
 
 class CrowdSecError(Exception):
@@ -129,9 +140,14 @@ class LapiClient:
             except (ValueError, AttributeError):
                 message = None
             raise CrowdSecError(str(message or f"HTTP {exc.code}")[:200], exc.code) from None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            reason = getattr(exc, "reason", exc)
-            raise CrowdSecError(f"cannot connect ({reason})"[:200]) from None
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
+            reason, host = getattr(exc, "reason", exc), urllib.parse.urlsplit(req.full_url).hostname
+            if not host:
+                raise CrowdSecError(WRONG_ADDRESS.format(why="there is no name or IP in it")) from None
+            if isinstance(reason, socket.gaierror):
+                raise CrowdSecError(NO_SUCH_HOST.format(host=host)) from None
+            why = str(getattr(reason, "strerror", None) or reason)[:100]
+            raise CrowdSecError(NO_ANSWER.format(host=host, why=why)) from None
 
     def _headers(self) -> dict:
         # CrowdSec refuses a login whose User-Agent isn't exactly "name/version"
@@ -144,12 +160,18 @@ class LapiClient:
             raw = self._open(urllib.request.Request(f"{self.url}/v1/watchers/login", data=body, method="POST",
                                                     headers=self._headers()))
         except CrowdSecError as exc:
-            if exc.status in (401, 403):
-                raise CrowdSecError("login refused: check CROWDSEC_USER and CROWDSEC_PASSWORD", exc.status) from None
+            why = f"HTTP {exc.status}"
+            if exc.status in (401, 403) and str(exc) != why:  # CrowdSec always says why it refused
+                raise CrowdSecError(WRONG_LOGIN, exc.status) from None
+            if exc.status and exc.status < 500:
+                raise CrowdSecError(WRONG_ADDRESS.format(why=why), exc.status) from None
             raise
-        token = json.loads(raw.decode()).get("token")
+        try:
+            token = json.loads(raw.decode()).get("token")
+        except (ValueError, AttributeError):
+            token = None
         if not token:
-            raise CrowdSecError("login returned no token")
+            raise CrowdSecError(WRONG_ADDRESS.format(why="unexpected reply"))
         return token
 
     def call(self, method: str, path: str, query: dict | None = None):
@@ -170,13 +192,18 @@ class LapiClient:
         try:
             return json.loads(raw.decode() or "null")
         except ValueError:
-            raise CrowdSecError("unexpected reply: is CROWDSEC_URL CrowdSec's API?") from None
+            raise CrowdSecError(WRONG_ADDRESS.format(why="unexpected reply")) from None
 
     def alerts(self, **query) -> list[dict]:
         return self.call("GET", "alerts", {"limit": 0, **query}) or []
 
     def allowlists(self) -> list[dict]:
-        return self.call("GET", "allowlists", {"with_content": "true"}) or []
+        try:
+            return self.call("GET", "allowlists", {"with_content": "true"}) or []
+        except CrowdSecError as exc:
+            if exc.status == 404:  # older CrowdSec versions have none
+                return []
+            raise
 
     def delete_decisions(self, ip: str) -> int:
         # by exact value: "ip=" would also delete a range that contains the address
@@ -265,6 +292,8 @@ class CrowdSec:
             if now >= self._next["allowlists"]:
                 self.allowlists = self._read_allowlists()
                 self._next["allowlists"] = now + ALLOWLIST_SECONDS
+            if self.error or not self.status["ok"]:
+                log.info("CrowdSec: connected")
             self.error = None
         except CrowdSecError as exc:
             if str(exc) != self.error:
@@ -288,7 +317,8 @@ class CrowdSec:
         if self.error:
             self.status = {"ok": False, "detail": self.error}
             return
-        parts = [f"{self.active_count()} active decisions", f"{len(self.listed):,} on the community list"]
+        active = self.active_count()
+        parts = [f"{active} active decision{'' if active == 1 else 's'}", f"{len(self.listed):,} on the community list"]
         if self.engine.get("version"):
             parts.insert(0, self.engine["version"])
         if self.metrics_error:

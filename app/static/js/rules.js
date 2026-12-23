@@ -41,15 +41,16 @@ export function drawCloudflare(table, d, q, reload) {
   const wide = (cls, ...kids) => h('tr', { class: 'plain' }, h('td', { colspan: cols, class: cls }, ...kids));
   const status = (r) => (r.leftover ? h('span', { class: 'badge inc', title: 'fail2ban no longer bans this IP, but the rule is still there' }, 'LEFTOVER') : r.banned ? h('span', { class: 'badge ban' }, 'BANNED NOW') : h('span', { class: 'badge off' }, r.mode === 'whitelist' ? 'ALLOWED' : 'KEPT'));
   const body = [];
-  if (d.error) body.push(wide('empty-cell', h('div', { class: 'callout warn' }, `Cloudflare won't list its rules: ${d.error}. Check that the token has Zone › Firewall Services › Edit.`)));
+  if (d.error) body.push(wide('empty-cell', h('div', { class: 'callout warn' }, `Cloudflare's rules can't be listed: ${d.error}. It's tried again every 5 minutes, so nothing needs a restart.`)));
   body.push(...items.map((r, i) => h('tr', { ...clickable(r.ip), style: { '--i': Math.min(i, 16) } },
     h('td', null, h('span', { class: 'mono ip' }, r.value)), h('td', { class: 'nw' }, r.ip ? [flag(r.cc), ' ', r.country || '–'] : r.target), h('td', null, MODE_NAMES[r.mode] || r.mode),
     h('td', { class: 'nw', title: r.note }, madeBy(r)), many ? h('td', null, r.zone) : null, h('td', { class: 'nw' }, r.created ? agoEl(r.created) : '–'), h('td', null, status(r)),
     write ? h('td', { class: 'num' }, r.removable ? h('button', { class: 'btn sm danger-o', onclick: async (e) => { e.stopPropagation(); if (await removeRule(r)) { emit('data-changed'); reload(); } } }, 'REMOVE') : null) : null)));
   if (!d.error && !items.length) body.push(wide('empty-cell', h('div', { class: 'empty' }, h('span', { class: 'empty-ico' }, '◌'), !d.checked ? 'Asking Cloudflare…' : q ? 'No rule matches.' : 'No IP access rules in Cloudflare.')));
-  body.push(wide('sub-h', 'CUSTOM RULES', h('b', { class: 'mono' }, d.custom_error ? '–' : fmtNum(d.custom.length))));
-  if (d.custom_error) body.push(wide('dim', `Not shown: ${d.custom_error}. Add Zone › Zone WAF › Read to the token to see them.`));
-  else if (!d.custom.length) body.push(wide('dim', 'None.'));
+  const known = d.checked && !d.custom_error;
+  if (d.checked) body.push(wide('sub-h', 'CUSTOM RULES', h('b', { class: 'mono' }, known ? fmtNum(d.custom.length) : '–')));
+  if (d.custom_error) body.push(wide('dim', `Not shown: ${d.custom_error}.`));
+  else if (known && !d.custom.length) body.push(wide('dim', 'None.'));
   else body.push(...d.custom.map((c) => wide('wrap', h('b', null, c.name), ' ', h('span', { class: 'pill edge' }, c.action), c.enabled ? null : h('span', { class: 'pill' }, 'off'), many ? h('span', { class: 'dim' }, ' ' + c.zone) : null, h('div', { class: 'dim mono' }, c.expression))));
   table.replaceChildren(h('thead', null, heads('Address', 'Country', 'Action', 'Made', ...(many ? ['Domain'] : []), 'Added', 'Status', ...(write ? [''] : []))), h('tbody', null, body));
 }

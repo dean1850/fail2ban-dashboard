@@ -568,7 +568,10 @@ class Queries:
         if s.crowdsec_url and not s.crowdsec_enabled:
             out.append("CROWDSEC_URL is set, but CROWDSEC_PASSWORD isn't, so nothing is read from CrowdSec.")
         if self.rt.crowdsec.error:
-            out.append(f"CrowdSec isn't answering: {self.rt.crowdsec.error}. What it shows here may be out of date.")
+            why = self.rt.crowdsec.error
+            out.append(f"CrowdSec isn't connected: {why}{'' if why.endswith('?') else '.'}"
+                       + (" The alerts and lists here are from the last time it answered."
+                          if self.db.get_state("cs_last_poll") is not None else ""))
         cf_banned = [ip for ip in self.rt.active_by_ip() if is_cloudflare(ip)]
         if cf_banned:
             out.append(

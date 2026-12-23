@@ -19,6 +19,18 @@ log = logging.getLogger("f2bd.cfrules")
 REFRESH_SECONDS = 300
 SETTLE_SECONDS = 6  # after a ban or unban, give fail2ban's own Cloudflare action time to finish
 LEFTOVER_AFTER = 300  # a rule this old whose ban isn't in force was left behind
+CUSTOM_PERMISSION = "Zone › Zone WAF › Read"
+RULES_PERMISSION = {"zones": f"Zone › Firewall Services › Edit (and {CUSTOM_PERMISSION} for your custom rules)",
+                    "accounts": "Account › Account Firewall Access Rules › Edit"}
+
+
+def explain(exc: CloudflareAPIError, permission: str) -> str:
+    """Cloudflare's answer, and what to change when the token is short of a permission."""
+    said = str(exc)[:150]
+    if not exc.auth:
+        return said
+    return (f"the token in CF_API_TOKEN isn't allowed to read them ({said}). In Cloudflare, go to "
+            f"My Profile › API Tokens, edit that token and add {permission}")
 
 
 class CloudflareRules:
@@ -34,6 +46,7 @@ class CloudflareRules:
         self.custom: list[dict] = []
         self.checked: float | None = None
         self.error: str | None = None
+        self.refused = False  # the token lacks the permission
         self.custom_error: str | None = None
         self._names: dict[str, str] = {}
         self._lock = threading.RLock()
@@ -59,7 +72,10 @@ class CloudflareRules:
                 self.refresh()
             except Exception:
                 log.exception("Listing Cloudflare's rules failed")
-            if self._wake.wait(REFRESH_SECONDS):
+            if self.refused:  # only a change to the token helps, so don't ask again after every ban
+                self._stop.wait(REFRESH_SECONDS)
+                self._wake.clear()
+            elif self._wake.wait(REFRESH_SECONDS):
                 self._wake.clear()
                 self._stop.wait(SETTLE_SECONDS)
 
@@ -73,19 +89,31 @@ class CloudflareRules:
         return self._names[ident]
 
     def refresh(self) -> None:
+        before = self._shown()
+        self._read()
+        if self.notify and self._shown() != before:
+            self.notify({"cf_rules": 1})
+
+    def _shown(self) -> tuple:
+        return {r["id"] for r in self.rules}, self.error, self.custom_error, self.checked is None
+
+    def _read(self) -> None:
         with self._lock:
-            before = {r["id"] for r in self.rules}
             rules: dict[str, dict] = {}
             try:
                 for scope in self.scopes:
                     for raw in self.api.list_rules(scope):
                         # account-wide rules are listed under every zone
                         rules.setdefault(str(raw.get("id")), self._shape(raw, scope))
-                self.error = None
             except CloudflareAPIError as exc:
-                self.error = str(exc)[:200]
-                log.warning("Cannot list Cloudflare's IP access rules: %s", exc)
+                error = explain(exc, RULES_PERMISSION[scope[0]])
+                if error != self.error:
+                    log.warning("Cannot list Cloudflare's IP access rules: %s", error)
+                self.error, self.refused = error, exc.auth
                 return
+            if self.error or self.checked is None:
+                log.info("Cloudflare's IP access rules: %d listed", len(rules))
+            self.error, self.refused = None, False
             custom, self.custom_error = [], None
             for kind, ident in self.scopes:
                 if kind != "zones":
@@ -96,12 +124,10 @@ class CloudflareRules:
                                        "name": r.get("description") or "Unnamed rule", "expression": r.get("expression"),
                                        "enabled": r.get("enabled", True) is not False})
                 except CloudflareAPIError as exc:
-                    self.custom_error = str(exc)[:200]
+                    self.custom_error = explain(exc, CUSTOM_PERMISSION)
             self.rules = sorted(rules.values(), key=lambda r: r["created"] or 0, reverse=True)
             self.custom = custom
             self.checked = time.time()
-        if self.notify and {r["id"] for r in self.rules} != before:
-            self.notify({"cf_rules": 1})
 
     def _shape(self, raw: dict, scope: tuple[str, str]) -> dict:
         conf = raw.get("configuration") or {}

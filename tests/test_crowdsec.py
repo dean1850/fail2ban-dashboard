@@ -1,4 +1,5 @@
 import json
+import socket
 import threading
 import time
 from collections import Counter
@@ -8,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from app import report
+from app import cf_rules, report
 from app.cf_block import CloudflareAPIError, MemoryAccessRules
 from app.cf_rules import CloudflareRules
 from app.classify import scenario_attack_type
@@ -142,7 +143,79 @@ def test_client_logs_in_again_and_hides_the_password():
         server.shutdown()
 
 
+@pytest.mark.parametrize("code,body,said", [
+    (404, "404 Not Found", "isn't CrowdSec's (HTTP 404)"),  # what its web UI answers
+    (200, "<html>web ui</html>", "isn't CrowdSec's (unexpected reply)"),
+    (200, "[]", "isn't CrowdSec's (unexpected reply)"),
+    (401, '{"error": "Unauthorized"}', "isn't CrowdSec's (HTTP 401)"),
+    (401, '{"code": 401, "message": "incorrect Username or Password"}', "AGENT_PASSWORD"),
+    (502, "", "HTTP 502"),
+])
+def test_wrong_settings_are_explained(code, body, said):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(CrowdSecError) as exc:
+            LapiClient(f"http://127.0.0.1:{server.server_port}", "u", "s3cret").alerts()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert said in str(exc.value) and "s3cret" not in str(exc.value)
+    with pytest.raises(CrowdSecError, match="no answer from 127.0.0.1 .*refused.*http://crowdsec:8080"):
+        LapiClient(f"http://127.0.0.1:{server.server_port}", "u", "p").alerts()
+
+
+def test_missing_docker_network_is_explained(monkeypatch):
+    def unknown(*a, **k):
+        raise socket.gaierror(-2, "Name or service not known")
+    monkeypatch.setattr(socket, "getaddrinfo", unknown)
+    with pytest.raises(CrowdSecError, match='can\'t find "crowdsec".*Docker network'):
+        LapiClient("http://crowdsec:8080", "u", "p").alerts()
+    with pytest.raises(CrowdSecError, match="CROWDSEC_URL isn't CrowdSec's"):
+        LapiClient("http://:8080", "u", "p").alerts()
+
+
+def test_older_crowdsec_without_allowlists(monkeypatch):
+    lapi = LapiClient("http://crowdsec:8080", "u", "p")
+
+    def answer(code):
+        def call(*a, **k):
+            raise CrowdSecError(f"HTTP {code}", code)
+        return call
+    monkeypatch.setattr(lapi, "call", answer(404))
+    assert lapi.allowlists() == []
+    monkeypatch.setattr(lapi, "call", answer(500))
+    with pytest.raises(CrowdSecError):
+        lapi.allowlists()
+
+
+def test_connection_is_logged_once(db, caplog):
+    caplog.set_level("INFO")
+    lapi = FakeLapi()
+    lapi.fail = "no answer"
+    cs = CrowdSec(db, lapi)
+    cs.poll(), cs.poll()
+    lapi.fail = None
+    cs.poll(), cs.poll()
+    assert [r.message for r in caplog.records if r.name == "f2bd.crowdsec"] == ["CrowdSec: no answer", "CrowdSec: connected"]
+
+
 def test_settings(monkeypatch):
+    monkeypatch.delenv("CROWDSEC_URL", raising=False)
+    monkeypatch.delenv("CROWDSEC_PASSWORD", raising=False)
+    assert not load_settings().crowdsec_enabled and not load_settings().crowdsec_url
+    monkeypatch.setenv("CROWDSEC_PASSWORD", "s3cret")  # the password alone is enough
+    assert load_settings().crowdsec_enabled and load_settings().crowdsec_url == "http://crowdsec:8080"
+    assert load_settings().crowdsec_metrics_url == "http://crowdsec:6060/metrics"
     monkeypatch.setenv("CROWDSEC_URL", "crowdsec:8080/")
     monkeypatch.setenv("CROWDSEC_PASSWORD", "s3cret")
     monkeypatch.setenv("CF_API_TOKEN", "t0ken")
@@ -176,7 +249,43 @@ def test_cloudflare_rules():
         raise CloudflareAPIError("Authentication error", 403)
     api.custom_rules = refuse
     rules.refresh()
-    assert rules.custom_error and rules.error is None and len(rules.rules) == 2
+    assert "Zone WAF › Read" in rules.custom_error and rules.error is None and len(rules.rules) == 2
+
+
+def test_cloudflare_token_without_the_permission(monkeypatch, caplog):
+    caplog.set_level("INFO")
+    monkeypatch.setattr(cf_rules, "SETTLE_SECONDS", 0)
+    api, asked, news = MemoryAccessRules(), [], []
+    listed = api.list_rules
+
+    def refuse(scope):
+        asked.append(scope)
+        raise CloudflareAPIError("Authentication error", 403, (10000,))
+    api.list_rules = refuse
+    rules = CloudflareRules(api, [("zones", "z1")], dict, lambda: True, notify=news.append)
+    rules.start()
+    try:
+        deadline = time.time() + 5
+        while not news and time.time() < deadline:
+            time.sleep(0.01)
+        for _ in range(3):  # every ban and unban wakes it
+            rules.wake()
+            time.sleep(0.05)
+        assert len(asked) == 1 and rules.checked is None
+        assert "Authentication error" in rules.error and "add Zone › Firewall Services › Edit" in rules.error
+        rules.refresh()
+        assert caplog.text.count("Cannot list") == 1 and len(news) == 1  # said once
+        api.list_rules = listed  # the permission was added
+        rules.refresh()
+        assert rules.error is None and rules.checked and len(news) == 2 and "0 listed" in caplog.text
+    finally:
+        rules.stop()
+
+    def offline(scope):
+        raise CloudflareAPIError("Cannot reach Cloudflare: timed out")
+    api.list_rules = offline
+    rules.refresh()
+    assert rules.error == "Cannot reach Cloudflare: timed out" and not rules.refused
 
 
 def test_api(client):  # noqa: F811

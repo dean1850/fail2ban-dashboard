@@ -319,7 +319,7 @@ Cloudflare's IP access rules and custom rules.
   "custom_error": null
 }
 ```
-`made_by` is `fail2ban`, `dashboard` or `you`.
+`made_by` is `fail2ban`, `dashboard` or `you`. `error` and `custom_error` say why a list can't be read, for example because the token lacks a permission.
 
 ## `GET /api/analytics?range=30d`
 ```json

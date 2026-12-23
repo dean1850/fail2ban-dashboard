@@ -173,12 +173,21 @@ To check it worked, hover over the **NPM** light. After 50 or so requests from t
 Blocks and challenges at Cloudflare's edge show up as violet dots. The Free plan works.
 
 1. In the Cloudflare dashboard go to **My Profile › API Tokens › Create Token › Create Custom Token**.
-2. Give it the permissions **Zone › Analytics › Read** and **Zone › Firewall Services › Edit** and, under Zone Resources, the zones you want.
+2. Give it these permissions and, under Zone Resources, the zones you want:
+
+   | Permission | For |
+   | --- | --- |
+   | **Zone › Analytics › Read** | the firewall events |
+   | **Zone › Firewall Services › Edit** | listing and removing IP access rules (**Read** only lists them) |
+   | **Zone › Zone WAF › Read** | listing your custom rules |
+
 3. Put the token in `CF_API_TOKEN` and the zone IDs (on each domain's Overview page) in `CF_ZONE_IDS`, comma-separated.
 
 The dashboard fetches up to the last 24 hours on first start (as far back as your plan keeps), then polls every 2 minutes. If the CF light stays amber, its tooltip shows Cloudflare's error message.
 
-The same token fills **THREATS › CLOUDFLARE** with every IP access rule and custom rule in those zones. A rule marked **LEFTOVER** was made for a ban that has since ended; **REMOVE** (with a login) deletes it. If the custom rules say they can't be shown, add **Zone › Zone WAF › Read** to the token. This works with `CF_BLOCK` off.
+The same token fills **THREATS › CLOUDFLARE** with every IP access rule and custom rule in those zones. A rule marked **LEFTOVER** was made for a ban that has since ended; **REMOVE** (with a login) deletes it. This works with `CF_BLOCK` off.
+
+If your token can only read Analytics, the events still work, but that list says the token isn't allowed to read the rules. Edit the token in Cloudflare (**My Profile › API Tokens**) and add the missing permissions. The token's value stays the same, so nothing changes in `.env`, and the dashboard notices within 5 minutes.
 
 ### CrowdSec
 
@@ -199,15 +208,16 @@ The dashboard can show everything the CrowdSec web UI shows, so you don't need t
 3. **`.env`:**
 
    ```ini
-   CROWDSEC_URL=http://crowdsec:8080
    CROWDSEC_USER=crowdsec-web-ui
    CROWDSEC_PASSWORD=a-long-random-password
    CROWDSEC_NETWORK=crowdsec_default
    ```
 
+   The dashboard looks for CrowdSec at `http://crowdsec:8080`. If yours has another name or port, set `CROWDSEC_URL`. It must be CrowdSec itself: the address and login of a CrowdSec web UI don't work here.
+
 4. **`docker-compose.yml`:** remove the `#` from the `networks:` lines (both places), then run `docker compose up -d`.
 
-The **CROWDSEC** light turns green. If it stays amber, its tooltip says why: `login refused` means the name or password is wrong, `cannot connect` means the network or address is.
+The **CROWDSEC** light turns green, and the container's log says `CrowdSec: connected`. If it stays amber, its tooltip says what to change (see [Troubleshooting](#troubleshooting)).
 
 **Engine health** comes from CrowdSec's metrics on port 6060. If the CROWDSEC panel in ANALYTICS says there are none, CrowdSec only offers them to itself: set `listen_addr: 0.0.0.0` under `prometheus:` in its `config.yaml`. Don't publish that port to the internet.
 
@@ -492,6 +502,11 @@ docker compose exec fail2ban-dashboard ls -l /logs /var/run/fail2ban /npm-logs
 | Warning: no GeoIP database is loaded | The container can't reach `download.db-ip.com`. Allow outbound HTTPS, or use your own `.mmdb` files |
 | NPM light amber: `No access logs in /npm-logs` | `NPM_LOG_DIR` should be NPM's `logs` folder, the one with `proxy-host-*_access.log` files |
 | CF light amber | The tooltip shows Cloudflare's error. Usually the token lacks **Zone › Analytics › Read** for that zone, or a zone ID is wrong |
+| THREATS › CLOUDFLARE, or the log, says the token `isn't allowed to read them` | The token can read events but not rules. Add **Zone › Firewall Services › Edit** to it, see [Cloudflare firewall events](#cloudflare-firewall-events). No restart needed |
+| CROWDSEC light amber: `the address in CROWDSEC_URL isn't CrowdSec's` | It points at a CrowdSec web UI or another site. Set `CROWDSEC_URL=http://crowdsec:8080`, or remove the line |
+| CROWDSEC light amber: `can't find "crowdsec"` | CrowdSec isn't running, or the dashboard isn't on its Docker network: step 4 under [CrowdSec](#crowdsec) |
+| CROWDSEC light amber: `no answer from …` | Nothing listens at that address. CrowdSec's port is often open to the Docker host only, so use `http://crowdsec:8080` over its Docker network |
+| CROWDSEC light amber: `login refused` | `CROWDSEC_USER` and `CROWDSEC_PASSWORD` must be the `AGENT_USERNAME` and `AGENT_PASSWORD` of the CrowdSec container, not a web UI's login |
 | Warning that banned IPs belong to Cloudflare, or that NPM requests show Cloudflare addresses | Your apps or NPM log Cloudflare's address instead of the visitor's. Set up real-IP, see [Behind Cloudflare](#behind-cloudflare-log-the-visitors-address-not-cloudflares) |
 | EDGE light amber, or a warning that Cloudflare refused to manage IP Access Rules | The tooltip shows Cloudflare's error. Usually the token lacks **Zone › Firewall Services › Edit** (with `CF_ACCOUNT_ID`: **Account › Account Firewall Access Rules › Edit**). After fixing the token, restart the container or block an IP by hand to try again at once |
 | Warning about fail2ban's own Cloudflare action | Either `CF_BLOCK` is on as well (use one), or the action's unban is fail2ban 1.1.0's or switched off. The [setup guide](SETUP-GUIDE.md#already-using-fail2bans-own-cloudflare-action) has the fix for each |
