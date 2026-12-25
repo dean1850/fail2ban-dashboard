@@ -26,7 +26,8 @@ export function openGuide() {
     return !on.length ? h('span', { class: 'pill' }, 'not connected') : on.every((s) => s.ok) ? h('span', { class: 'pill listed' }, 'connected') : h('span', { class: 'pill warn-t' }, 'has a problem');
   };
   return confirmDialog({ title: 'How it works', confirmText: 'Got it', cancelText: 'Close', body: [h('div', { class: 'guide' },
-    h('ol', null, STEPS.map(([key, name, text, also]) => h('li', null, h('b', null, name), ' ', key ? pill([key, also].filter(Boolean)) : null, h('div', { class: 'dim' }, text)))),
+    h('ol', null, STEPS.map(([key, name, text, also]) => h('li', null, h('b', null, name), ' ', key ? pill([key, also].filter(Boolean)) : null, h('div', { class: 'dim' }, text,
+      !key && src.crowdsec?.sends_bans ? " It also passes fail2ban's bans on to CrowdSec." : null)))),
     h('h4', { class: 'dr-t' }, 'WHERE TO LOOK'),
     h('dl', null, WHERE.map(([q, a]) => [h('dt', null, q), h('dd', { class: 'dim' }, a)])))] });
 }

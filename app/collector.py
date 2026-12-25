@@ -47,7 +47,8 @@ class Collector:
         self.crowdsec = CrowdSec(
             db, LapiClient(settings.crowdsec_url, settings.crowdsec_user, settings.crowdsec_password,
                            settings.crowdsec_metrics_url) if settings.crowdsec_enabled else None,
-            settings.crowdsec_poll_seconds, settings.retention_days, notify=self.notify)
+            settings.crowdsec_poll_seconds, settings.retention_days, notify=self.notify,
+            bans=self.current_bans if settings.crowdsec_send_bans else None, skip=lambda ip: self.edge.ineligible(ip))
         self.npm.on_rows = lambda rows: self.crowdsec.record_stopped(rows)
         self.cf_rules = CloudflareRules(
             AccessRulesAPI(settings.cf_api_token) if settings.cf_api_token else None,
@@ -57,10 +58,13 @@ class Collector:
         self._kept_lock = threading.Lock()
         self._active: list[dict] = []
         self._active_by_ip: dict[str, list[dict]] = {}
+        self._active_read: float | None = None
         self._active_lock = threading.Lock()
         self._listeners: list[Callable[[dict], None]] = []
         self._publish_lock = threading.Lock()
         self._active_keys: frozenset = frozenset()
+        self._active_bans: frozenset = frozenset()
+        self._bans_read: float | None = None  # when the bans were read, None: not from fail2ban itself
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -172,6 +176,7 @@ class Collector:
             self._last_socket = now
             before = self.snapshot
             self.snapshot = self.socket.snapshot()
+            self._bans_read = now if self.snapshot is not None else None
             if (before is None) != (self.snapshot is None) or (
                     before and self.snapshot and _ban_keys(before) != _ban_keys(self.snapshot)):
                 changed = True
@@ -263,11 +268,16 @@ class Collector:
         with self._active_lock:
             self._active = bans
             self._active_by_ip = by_ip
+            self._active_read = self._bans_read
         keys = frozenset(by_ip)
         if keys != self._active_keys:
             self._active_keys = keys
             self.edge.wake()
             self.cf_rules.wake()
+        held = frozenset((b["ip"], b["jail"], b["until"]) for b in bans)
+        if held != self._active_bans:
+            self._active_bans = held
+            self.crowdsec.wake()
 
     def active_from_log(self) -> list[dict]:
         """Bans in force according to the log: the last line about (jail, IP) is a ban."""
@@ -303,6 +313,11 @@ class Collector:
         with self._active_lock:
             return self._active_by_ip
 
+    def current_bans(self) -> tuple[float, dict[str, list[dict]]] | None:
+        """fail2ban's bans per IP and when they were read, or None while it can't be asked itself."""
+        with self._active_lock:
+            return (self._active_read, self._active_by_ip) if self._active_read is not None else None
+
     # ── enrichment ───────────────────────────────────────────
     def enrich(self) -> None:
         """Look up location for IPs that have none (or were looked up in an older database)."""
@@ -335,7 +350,8 @@ class Collector:
             "npm": {"enabled": self.npm.enabled, **self.npm.status},
             "cloudflare": {"enabled": self.cloudflare.enabled, **self.cloudflare.status},
             "rdns": {"enabled": self.rdns.enabled, **self.rdns.status},
-            "crowdsec": {"enabled": self.crowdsec.enabled, **self.crowdsec.status},
+            "crowdsec": {"enabled": self.crowdsec.enabled, **self.crowdsec.status,
+                         "sends_bans": self.crowdsec.enabled and self.crowdsec.sender.enabled},
             "edge": {"enabled": self.edge.enabled, **self.edge.status},
         }
         if not out["socket"]["enabled"]:

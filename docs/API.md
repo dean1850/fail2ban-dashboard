@@ -73,6 +73,7 @@ Header KPIs, data-source health and sparklines.
     "npm":        {"enabled": true,  "ok": true,  "detail": "9 access logs"},
     "cloudflare": {"enabled": false, "ok": false, "detail": "Not configured"},
     "edge":       {"enabled": true,  "ok": true,  "detail": "auto · 3 IPs blocked in 2 zones · block"},
+    "crowdsec":   {"enabled": true,  "ok": true,  "detail": "v1.8.3 · 2 active decisions · 12,480 on the community list", "sends_bans": false},
     "rdns":       {"enabled": true,  "ok": true,  "detail": "412 cached"}
   },
   "warnings": [
@@ -284,7 +285,7 @@ Everything known about one IP (the info card). `404` if the IP has never been se
 - `http` and `cloudflare` are `null` when that source is not configured.
 - `geo` may be `null` (private address or no GeoIP database).
 
-- `crowdsec` is `null` when CrowdSec isn't configured, otherwise `{"alerts": [...], "total", "active_until", "listing": {"reason", "origin", "until"} | null, "stopped", "allowlists": [names]}`. `cf_rule` is the Cloudflare IP access rule for the address (an item of [`/api/cf-rules`](#get-apicf-rules)) or `null`.
+- `crowdsec` is `null` when CrowdSec isn't configured, otherwise `{"alerts": [...], "total", "active_until", "listing": {"reason", "origin", "until"} | null, "stopped", "allowlists": [names], "sent": [{"jail", "since", "until"}]}`. `sent` lists fail2ban's bans on the IP that were passed on to CrowdSec (`CROWDSEC_SEND_BANS`); these aren't among `alerts`. `cf_rule` is the Cloudflare IP access rule for the address (an item of [`/api/cf-rules`](#get-apicf-rules)) or `null`.
 
 ## `GET /api/ip/{ip}/report`
 The last 7 days of one IP as text for AbuseIPDB: `{"text": "…", "categories": [{"id": 21, "name": "Web App Attack"}]}`. Site names, private addresses and `IGNORE_IPS` are masked. `404` when there is nothing to report.

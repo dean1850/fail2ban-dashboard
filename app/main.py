@@ -256,6 +256,7 @@ def create_app(settings=None, collector: Collector | None = None, start_collecto
                 log.warning("Could not clear %s in CrowdSec: %s", ip, exc)
                 problem = f", but CrowdSec still lists it ({exc})"
         collector.edge.expedite(ip)
+        collector.crowdsec.sender.expedite(ip)
         collector.cf_rules.wake()
         collector.request_refresh()
         log.info("Unbanned %s from %s (%s)", ip, jail or "all jails", current_user(request))

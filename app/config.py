@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-VERSION = "2.2.3"
+VERSION = "2.3.0"
 
 log = logging.getLogger("f2bd")
 
@@ -167,6 +167,7 @@ class Settings:
     crowdsec_password: str = field(default="", repr=False)
     crowdsec_metrics_url: str = ""
     crowdsec_poll_seconds: int = 30
+    crowdsec_send_bans: bool = False
     # behaviour
     jail_labels: dict = field(default_factory=dict)
     refresh_seconds: int = 10
@@ -269,6 +270,7 @@ def load_settings() -> Settings:
         crowdsec_password=crowdsec_password,
         crowdsec_metrics_url=_metrics_url(crowdsec_url),
         crowdsec_poll_seconds=_int("CROWDSEC_POLL_SECONDS", 30, minimum=5),
+        crowdsec_send_bans=_bool("CROWDSEC_SEND_BANS", False),
         jail_labels=parse_jail_labels(_str("JAIL_LABELS")),
         refresh_seconds=_int("REFRESH_SECONDS", 10, minimum=2),
         ingest_interval=max(1.0, float(_int("INGEST_SECONDS", 3, minimum=1))),

@@ -11,6 +11,7 @@ Prometheus metrics:
     GET    :6060/metrics                          engine version, lines read, active decisions
 
 Alerts are copied into the dashboard's database, so they outlive CrowdSec's own 7-day history.
+With CROWDSEC_SEND_BANS, fail2ban's bans are passed on to CrowdSec too: see cs_send.py.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from typing import Callable
 
 from .classify import scenario_attack_type
 from .config import VERSION
+from .cs_send import BanSender, sent_ban
 from .db import Database
 
 log = logging.getLogger("f2bd.crowdsec")
@@ -41,6 +43,8 @@ OVERLAP = 6 * 3600  # re-read this much on each poll: an alert is dated by its f
 BLOCKLIST_SECONDS = 1800
 ALLOWLIST_SECONDS = 600
 METRICS_SECONDS = 60
+READ_SHARE = 40  # listing thousands of bans keeps CrowdSec busy: spend at most 1/40 of the time on it
+MAX_READ_PAUSE = 600
 MAX_REQUESTS = 50  # requests kept per alert
 STOPPED_MAX_AGE = 6 * 3600  # older log lines may predate the blocker, so they aren't counted
 
@@ -174,13 +178,14 @@ class LapiClient:
             raise CrowdSecError(WRONG_ADDRESS.format(why="unexpected reply"))
         return token
 
-    def call(self, method: str, path: str, query: dict | None = None):
+    def call(self, method: str, path: str, query: dict | None = None, body=None):
         url = f"{self.url}/v1/{path}" + ("?" + urllib.parse.urlencode(query) if query else "")
+        data = None if body is None else json.dumps(body).encode()
         with self._lock:
             for attempt in (0, 1):
                 if self._token is None:
                     self._token = self._login()
-                req = urllib.request.Request(url, method=method, headers={
+                req = urllib.request.Request(url, data=data, method=method, headers={
                     **self._headers(), "Authorization": f"Bearer {self._token}"})
                 try:
                     raw = self._open(req)
@@ -205,9 +210,12 @@ class LapiClient:
                 return []
             raise
 
-    def delete_decisions(self, ip: str) -> int:
+    def add_alerts(self, alerts: list[dict]) -> None:
+        self.call("POST", "alerts", body=alerts)
+
+    def delete_decisions(self, ip: str, **only) -> int:
         # by exact value: "ip=" would also delete a range that contains the address
-        result = self.call("DELETE", "decisions", {"value": ip}) or {}
+        result = self.call("DELETE", "decisions", {"value": ip, **only}) or {}
         return int(result.get("nbDeleted") or 0)
 
     def metrics(self) -> str:
@@ -239,7 +247,8 @@ class CrowdSec:
     """Keeps a copy of CrowdSec's alerts and lists, refreshed by its own thread."""
 
     def __init__(self, db: Database, client=None, poll_seconds: int = 30, retention_days: int = 365,
-                 notify: Callable[[dict], None] | None = None):
+                 notify: Callable[[dict], None] | None = None, bans: Callable[[], tuple[float, dict] | None] | None = None,
+                 skip: Callable[[str], str | None] | None = None):
         self.db = db
         self.client = client
         self.enabled = client is not None
@@ -249,12 +258,15 @@ class CrowdSec:
         self.status = {"ok": False, "detail": "Waiting for the first check" if self.enabled else "Not configured"}
         self.error: str | None = None
         self.metrics_error: str | None = None
+        self.sender = BanSender(self, bans, skip)
+        self.send_error: str | None = None
+        self._alerts_read = 0.0
         self.allowlists: list[dict] = []
         self.engine: dict = {}
         self.listed: dict[str, dict] = {}
         self.listed_ranges: list[tuple] = []
         self._pulls: dict[str, tuple[float, float]] = {}  # bouncer -> (request count, when it last went up)
-        self._next = {"blocklist": 0.0, "allowlists": 0.0, "metrics": 0.0}
+        self._next = {"alerts": 0.0, "blocklist": 0.0, "allowlists": 0.0, "metrics": 0.0}
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -272,26 +284,41 @@ class CrowdSec:
         self._stop.set()
         self._wake.set()
 
+    def wake(self) -> None:
+        """fail2ban's bans changed: pass that on now instead of at the next poll."""
+        if self.sender.enabled:
+            self._wake.set()
+
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
                 self.poll()
             except Exception:
                 log.exception("Reading CrowdSec failed")
-            self._wake.wait(self.poll_seconds)
-            self._wake.clear()
+            due = time.monotonic() + self.poll_seconds
+            while self._wake.wait(max(0, due - time.monotonic())) and not self._stop.is_set():
+                self._wake.clear()
+                try:
+                    self.pass_on()
+                except Exception:
+                    log.exception("Passing bans on to CrowdSec failed")
 
     def poll(self) -> bool:
         """One pass over everything that's due. Returns True when something changed."""
         now = time.time()
         try:
-            changed = self.sync_alerts()
+            with self._lock:  # or an IP unbanned halfway could be sent again
+                changed = False
+                if now >= self._next["alerts"]:
+                    changed = self.sync_alerts()
+                    pause = min(READ_SHARE * (time.time() - now), MAX_READ_PAUSE)
+                    self._next["alerts"] = now + pause if pause > self.poll_seconds else 0.0
+                changed |= self._send_bans()
             if now >= self._next["blocklist"]:
                 changed |= self.sync_blocklist()
                 self._next["blocklist"] = now + BLOCKLIST_SECONDS
             if now >= self._next["allowlists"]:
-                self.allowlists = self._read_allowlists()
-                self._next["allowlists"] = now + ALLOWLIST_SECONDS
+                self.refresh_allowlists()
             if self.error or not self.status["ok"]:
                 log.info("CrowdSec: connected")
             self.error = None
@@ -313,12 +340,37 @@ class CrowdSec:
             self.notify({"crowdsec": 1})
         return changed
 
+    def pass_on(self) -> None:
+        """Only fail2ban's bans, between polls."""
+        if self.error or not self.status["ok"]:
+            return  # not connected: the next poll tries again
+        changed = self._send_bans()
+        self._set_status()
+        if changed and self.notify:
+            self.notify({"crowdsec": 1})
+
+    def _send_bans(self) -> bool:
+        with self._lock:
+            try:
+                changed = self.sender.sync()
+                self.send_error = None
+            except CrowdSecError as exc:
+                if str(exc) != self.send_error:
+                    log.warning("CrowdSec didn't take fail2ban's bans: %s", exc)
+                self.send_error, changed = str(exc), False
+        if self.sender.more and self.send_error is None:
+            self._wake.set()
+        return changed
+
     def _set_status(self) -> None:
         if self.error:
             self.status = {"ok": False, "detail": self.error}
             return
         active = self.active_count()
         parts = [f"{active} active decision{'' if active == 1 else 's'}", f"{len(self.listed):,} on the community list"]
+        sent = self.sender.count()
+        if self.sender.enabled or sent:
+            parts.append(f"{sent:,} ban{'' if sent == 1 else 's'} from fail2ban")
         if self.engine.get("version"):
             parts.insert(0, self.engine["version"])
         if self.metrics_error:
@@ -333,10 +385,18 @@ class CrowdSec:
             window = self.retention_days * 86400 if last is None else now - float(last) + OVERLAP
             recent = self.client.alerts(include_capi="false", since=f"{int(window)}s")
             active = self.client.alerts(include_capi="false", has_active_decision="true")
+            self._alerts_read = now
+            self.sender.listed = listed = {}
+            for alert in active:
+                if key := sent_ban(alert):
+                    ends = [now + parse_duration(d.get("duration")) for d in alert.get("decisions") or []]
+                    listed[key] = max([listed.get(key, 0.0), *ends])
             changed, live = False, set()
             with self.db.write() as w:
                 before = w.total_changes
                 for alert in {a.get("uuid") or a.get("id"): a for a in [*recent, *active]}.values():
+                    if sent_ban(alert):
+                        continue  # fail2ban's catch, not CrowdSec's
                     row = self._alert_row(alert, now)
                     if row is None:
                         continue
@@ -451,10 +511,26 @@ class CrowdSec:
                           [(ip, ts, ts) for ip, ts in last.items()])
 
     # ── allowlists and metrics ───────────────────────────────
-    def _read_allowlists(self) -> list[dict]:
-        return [{"name": a.get("name"), "description": a.get("description"),
-                 "items": [{"value": i.get("value"), "note": i.get("description")} for i in a.get("items") or []]}
-                for a in self.client.allowlists()]
+    def refresh_allowlists(self) -> None:
+        self.allowlists = [
+            {"name": a.get("name"), "description": a.get("description"),
+             "items": [{"value": i.get("value"), "note": i.get("description")} for i in a.get("items") or []]}
+            for a in self.client.allowlists()]
+        self._next["allowlists"] = time.time() + ALLOWLIST_SECONDS
+
+    def allowlisted(self, ip: str) -> list[str]:
+        """The names of the allowlists an address is on."""
+        addr, names = ipaddress.ip_address(ip), []
+        for a in self.allowlists:
+            for i in a["items"]:
+                try:
+                    net = ipaddress.ip_network(str(i["value"]), strict=False)
+                except ValueError:
+                    continue
+                if net.version == addr.version and addr in net:
+                    names.append(a["name"])
+                    break
+        return names
 
     def read_metrics(self, text: str) -> None:
         now = time.time()
@@ -494,12 +570,21 @@ class CrowdSec:
                 w.execute("UPDATE cs_alerts SET until = ? WHERE ip = ? AND until > ?", (now, ip, now))
                 w.execute("DELETE FROM cs_blocklist WHERE value = ?", (ip,))
             self.listed.pop(ip, None)
+            self.sender.cleared(ip)
         self._set_status()
         if self.notify:
             self.notify({"crowdsec": 1})
         return count
 
     # ── read side ────────────────────────────────────────────
+    def caught(self, ip: str, since: float | None) -> bool:
+        """Whether a ban in fail2ban's CrowdSec jail came from CrowdSec, which then was blocking the IP already.
+        Also True while the ban is too new to tell."""
+        if since is None or since > self._alerts_read - 5:
+            return True
+        return self.db.one("SELECT 1 FROM cs_alerts WHERE ip = ? AND ts <= ? AND until > ? AND simulated = 0 LIMIT 1",
+                           (ip, since + 60, since - 60)) is not None
+
     def active_count(self) -> int:
         row = self.db.one("SELECT COUNT(DISTINCT value) FROM cs_alerts WHERE until > ? AND simulated = 0", (time.time(),))
         return int(row[0] or 0)

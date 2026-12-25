@@ -155,6 +155,15 @@ CREATE TABLE IF NOT EXISTS cs_stopped (
     PRIMARY KEY (ts, ip)
 );
 
+-- fail2ban's bans that were passed on to CrowdSec. until NULL: never ends, sent NULL: not confirmed yet
+CREATE TABLE IF NOT EXISTS cs_sent (
+    ip    TEXT NOT NULL,
+    jail  TEXT NOT NULL,
+    until REAL,
+    sent  REAL,
+    PRIMARY KEY (ip, jail)
+);
+
 -- IPs banned permanently from the dashboard in a jail whose own bans end: banned again when they do
 CREATE TABLE IF NOT EXISTS kept_bans (
     ip      TEXT PRIMARY KEY,
@@ -260,7 +269,8 @@ class Database:
             removed["ips"] = w.execute(
                 """DELETE FROM ips WHERE ip NOT IN (
                        SELECT ip FROM events UNION SELECT ip FROM failures UNION SELECT ip FROM cf_events
-                       UNION SELECT ip FROM cf_blocks UNION SELECT ip FROM cf_manual UNION SELECT ip FROM cs_stopped UNION SELECT ip FROM kept_bans
+                       UNION SELECT ip FROM cf_blocks UNION SELECT ip FROM cf_manual UNION SELECT ip FROM cs_stopped
+                       UNION SELECT ip FROM cs_sent UNION SELECT ip FROM kept_bans
                        UNION SELECT ip FROM cs_alerts WHERE ip IS NOT NULL)"""
             ).rowcount
         return removed

@@ -37,7 +37,7 @@ flowchart LR
 2. **Nginx Proxy Manager** passes everyone else to the right app and logs each request.
 3. **CrowdSec** reads the logs and spots attack patterns. It also downloads a community blocklist of known attackers, which your proxy can refuse with a 403.
 4. **fail2ban** does the banning: from the logs, and from CrowdSec's catches if you gave it a jail for them. It blocks the IP in the firewall and, if set up, at Cloudflare, and takes both away when the ban ends.
-5. **This dashboard** reads all of them. It only changes something when you press a button, or if you turned on `CF_BLOCK`.
+5. **This dashboard** reads all of them. It only changes something when you press a button, or if you turned on `CF_BLOCK` (copies bans to Cloudflare) or `CROWDSEC_SEND_BANS` (passes them on to CrowdSec).
 
 | You want to know | Look at |
 | --- | --- |
@@ -128,7 +128,7 @@ At the top: the country's flag, the address with a **copy** button, and its stat
 The top of the card is the summary:
 
 - **Who and what:** place, [network](#what-the-network-tells-you), reverse DNS name, the kinds of attack and how much it did.
-- **Blocked by:** whether fail2ban, CrowdSec and Cloudflare block it right now, and for how long.
+- **Blocked by:** whether fail2ban, CrowdSec and Cloudflare block it right now, and for how long. **has fail2ban's ban too** means the dashboard [passed the ban on to CrowdSec](DEPLOYMENT.md#passing-fail2bans-bans-on-to-crowdsec).
 - **BAN** blocks the IP in fail2ban and at Cloudflare in one go. It picks a jail that also blocks at Cloudflare, and the confirmation says for how long and lets you choose another jail.
 - **BAN PERMANENTLY** does the same with no end: the IP stays blocked until you press **UNBAN**.
 - **UNBAN** lifts the ban everywhere. **CLEAR** (when only CrowdSec lists the IP) lifts it there. Both ask first.

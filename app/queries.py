@@ -224,20 +224,10 @@ class Queries:
             "SELECT * FROM cs_alerts WHERE ip = ? ORDER BY ts DESC LIMIT 20", (ip,))]
         listing = cs.listing(ip)
         active = [r for r in rows if r["state"] == "active"]
-        addr = ipaddress.ip_address(ip)
-        allowed = []
-        for a in cs.allowlists:
-            for i in a["items"]:
-                try:
-                    net = ipaddress.ip_network(str(i["value"]), strict=False)
-                except ValueError:
-                    continue
-                if net.version == addr.version and addr in net:
-                    allowed.append(a["name"])
-                    break
         return {"alerts": rows, "total": self._count("SELECT COUNT(*) FROM cs_alerts WHERE ip = ?", (ip,)),
                 "active_until": max((r["until"] for r in active), default=None), "listing": listing,
-                "stopped": self._count("SELECT SUM(n) FROM cs_stopped WHERE ip = ?", (ip,)), "allowlists": allowed}
+                "stopped": self._count("SELECT SUM(n) FROM cs_stopped WHERE ip = ?", (ip,)),
+                "allowlists": cs.allowlisted(ip), "sent": cs.sender.bans_on(ip)}
 
     def _crowdsec_analytics(self, since: float, full: bool = False) -> dict | None:
         cs = self.rt.crowdsec
@@ -572,6 +562,14 @@ class Queries:
             out.append(f"CrowdSec isn't connected: {why}{'' if why.endswith('?') else '.'}"
                        + (" The alerts and lists here are from the last time it answered."
                           if self.db.get_state("cs_last_poll") is not None else ""))
+        if s.crowdsec_send_bans:
+            why = "CROWDSEC_SEND_BANS is on, but fail2ban's bans aren't sent to CrowdSec: "
+            if not s.crowdsec_enabled:
+                out.append(why + "it needs CROWDSEC_PASSWORD.")
+            elif self.rt.ready.is_set() and self.rt.snapshot is None:
+                out.append(why + "it needs fail2ban's socket, which isn't answering.")
+            elif self.rt.crowdsec.send_error and not self.rt.crowdsec.error:
+                out.append(f"CrowdSec didn't take fail2ban's bans: {self.rt.crowdsec.send_error[:200]}")
         cf_banned = [ip for ip in self.rt.active_by_ip() if is_cloudflare(ip)]
         if cf_banned:
             out.append(

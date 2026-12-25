@@ -1257,6 +1257,15 @@ No. fail2ban alone does the job. CrowdSec adds more attack patterns and the shar
 </details>
 
 <details>
+<summary><b>When fail2ban bans someone, does CrowdSec know?</b></summary>
+
+Not by itself. CrowdSec tells fail2ban what it catches, not the other way round. With this guide's setup it doesn't need to, because Cloudflare already turns away everyone fail2ban bans.
+
+If you'd like it to know anyway, for example because you also use a CrowdSec blocker, add `CROWDSEC_SEND_BANS=true` to the dashboard's `.env` and run `docker compose up -d`. The bans go to your own CrowdSec and aren't shared with its community. [More about it](DEPLOYMENT.md#passing-fail2bans-bans-on-to-crowdsec)
+
+</details>
+
+<details>
 <summary><b>Can I watch Jellyfin or Plex this way?</b></summary>
 
 It works, but Cloudflare's [terms](https://www.cloudflare.com/service-specific-terms-application-services/) say that video and other large files need one of its paid services, and it may limit your account. At home, use the app's home address. For watching elsewhere, a VPN to your home such as WireGuard is the safer choice.

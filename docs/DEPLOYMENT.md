@@ -232,6 +232,24 @@ The **CROWDSEC** light turns green, and the container's log says `CrowdSec: conn
 
 **Unbanning** in the dashboard also lifts CrowdSec's decision on that IP. **Blocklist hits** counts requests NPM answered with 403 while the visitor was on the community blocklist, so it needs NPM's logs and something that blocks the list there.
 
+#### Passing fail2ban's bans on to CrowdSec
+
+CrowdSec can tell fail2ban what it catches, but it doesn't hear about the addresses that fail2ban bans. One line in `.env` changes that:
+
+```ini
+CROWDSEC_SEND_BANS=true
+```
+
+Run `docker compose up -d`, and that's all. The dashboard uses the CrowdSec login from above and fail2ban's [socket](#fail2bans-socket-live-bans-and-the-unban-button), and there is nothing to change in CrowdSec or fail2ban. Its log says `CrowdSec: passed on 3 bans from fail2ban`, and the card of a banned IP says **has fail2ban's ban too** next to **CrowdSec**.
+
+It's worth it if something blocks the addresses CrowdSec lists, such as its blocker ("bouncer") for Nginx Proxy Manager. That one sees the visitor's real address, so it also stops visitors who come through Cloudflare, which a ban in your server's firewall can't.
+
+- **What is sent:** the bans in force when it starts, then each new one within seconds. CrowdSec keeps a ban for as long as fail2ban does. Left out are private addresses, Cloudflare's, `IGNORE_IPS`, CrowdSec's allowlists, and what CrowdSec caught itself.
+- **Unbanning:** **UNBAN** lifts both at once. After `fail2ban-client unban`, CrowdSec's copy goes about 2 minutes later, or 15 when more than five go at once, because a restart of fail2ban looks the same at first. If you delete only CrowdSec's copy, it comes back while fail2ban still holds the ban.
+- **Who sees them:** only your own CrowdSec. It treats them as bans made by hand, and those it doesn't share with its community. Linking CrowdSec to its online console changes that, and it sends them there. To stop it, run `docker exec crowdsec cscli console disable manual` and then `docker restart crowdsec`.
+- **With a `profiles.yaml` of your own** that tells fail2ban about CrowdSec's bans, keep `Alert.Remediation == true` in its filter, as in CrowdSec's own example and the [setup guide](SETUP-GUIDE.md#111-start-it). Without it, fail2ban would get each of its bans back a second time.
+- **Switching it off:** set it to `false` and run `docker compose up -d`. The dashboard then takes its bans out of CrowdSec again.
+
 ### Blocking banned IPs at Cloudflare
 
 Behind Cloudflare's proxy, a fail2ban ban doesn't stop the banned visitor. fail2ban bans in your server's firewall, but requests through Cloudflare reach your server from Cloudflare's addresses, never the visitor's, so the firewall rule never matches. The requests still arrive, and NPM still answers them.
@@ -608,6 +626,7 @@ docker compose exec fail2ban-dashboard ls -l /logs /var/run/fail2ban /npm-logs
 | CROWDSEC light amber: `can't find "crowdsec"` | CrowdSec isn't running, or the dashboard isn't on its Docker network: step 4 under [CrowdSec](#crowdsec) |
 | CROWDSEC light amber: `no answer from …` | Nothing listens at that address. CrowdSec's port is often open to the Docker host only, so use `http://crowdsec:8080` over its Docker network |
 | CROWDSEC light amber: `login refused` | `CROWDSEC_USER` and `CROWDSEC_PASSWORD` must be the `AGENT_USERNAME` and `AGENT_PASSWORD` of the CrowdSec container, not a web UI's login |
+| Warning that fail2ban's bans aren't sent to CrowdSec | `CROWDSEC_SEND_BANS` needs the [CrowdSec](#crowdsec) login and fail2ban's [socket](#fail2bans-socket-live-bans-and-the-unban-button). The warning says which one is missing |
 | Warning that banned IPs belong to Cloudflare, or that NPM requests show Cloudflare addresses | Your apps or NPM log Cloudflare's address instead of the visitor's. Set up real-IP, see [Behind Cloudflare](#behind-cloudflare-log-the-visitors-address-not-cloudflares) |
 | EDGE light amber, or a warning that Cloudflare refused to manage IP Access Rules | The tooltip shows Cloudflare's error. Usually the token lacks **Zone › Firewall Services › Edit** (with `CF_ACCOUNT_ID`: **Account › Account Firewall Access Rules › Edit**). After fixing the token, restart the container or block an IP by hand to try again at once |
 | Warning about fail2ban's own Cloudflare action | Either `CF_BLOCK` is on as well (use one), or the action's unban is fail2ban 1.1.0's or switched off. See [fail2ban's own Cloudflare action](#fail2bans-own-cloudflare-action) for each fix |
@@ -617,6 +636,8 @@ docker compose exec fail2ban-dashboard ls -l /logs /var/run/fail2ban /npm-logs
 | `port is already allocated` | Something else uses 8070. Set `DASHBOARD_PORT` to a free port |
 
 ## Uninstalling
+
+With `CROWDSEC_SEND_BANS=true`, first set it to `false` and run `docker compose up -d`, so the dashboard takes its bans out of CrowdSec. Then:
 
 ```bash
 cd ~/fail2ban-dashboard

@@ -22,7 +22,7 @@ Made for homelabs and self-hosted servers. One Docker container, one settings fi
 - **Shows who is attacking you, live.** A world map with a dot for every attacker, a live feed, and a card for each address: where it is, which provider it belongs to, what it tried and who blocks it.
 - **Bans with one click.** **BAN**, **BAN PERMANENTLY** and **UNBAN** work in fail2ban and at Cloudflare together, and **UNBAN** clears CrowdSec too.
 - **Stops attackers at Cloudflare.** Behind Cloudflare's proxy, a ban on your own server never matches the visitor. The dashboard can copy each ban to Cloudflare as an IP access rule, and remove it when the ban ends.
-- **CrowdSec without a separate web UI:** its alerts and the requests behind them, current decisions, the community blocklist and what it stopped, allowlists and engine health.
+- **CrowdSec without a separate web UI:** its alerts and the requests behind them, current decisions, the community blocklist and what it stopped, allowlists and engine health. It can also pass fail2ban's bans [on to CrowdSec](docs/DEPLOYMENT.md#passing-fail2bans-bans-on-to-crowdsec).
 - **Tidies Cloudflare's rules:** every IP access rule and custom rule, who made it, and which were left behind by a ban that has ended, with a button to remove them.
 - **Answers your questions.** Filter by country, service, attack type or jail, look at any period from an hour to all time, and export everything as CSV.
 - **Writes the abuse report** for [AbuseIPDB](https://www.abuseipdb.com), with your own domains and addresses masked.
@@ -165,8 +165,9 @@ All settings go in `.env`; [.env.example](.env.example) lists them with explanat
 | `CROWDSEC_NETWORK` | – | The Docker network CrowdSec is on |
 | `CROWDSEC_METRICS_URL` | port `6060` on the same host | CrowdSec's metrics, or `off` |
 | `CROWDSEC_POLL_SECONDS` | `30` | How often to ask CrowdSec for alerts |
+| `CROWDSEC_SEND_BANS` | `false` | `true`: pass fail2ban's bans on to CrowdSec too |
 | `JAIL_LABELS` | – | `jail=Service:Attack type`, comma-separated |
-| `IGNORE_IPS` | – | Addresses or networks whose NPM requests aren't recorded and that are never blocked at Cloudflare (your own, uptime monitors) |
+| `IGNORE_IPS` | – | Addresses or networks whose NPM requests aren't recorded and that are never blocked at Cloudflare or passed on to CrowdSec (your own, uptime monitors) |
 | `RETENTION_DAYS` | `365` | Days of bans, attempts and Cloudflare events to keep |
 | `HTTP_RETENTION_DAYS` | `14` | Days of NPM requests to keep for flagged IPs |
 | `REFRESH_SECONDS` | `10` | Polling interval when live updates are blocked |
@@ -226,6 +227,7 @@ app/
 ├── cf_block.py      blocking banned IPs at Cloudflare (IP Access Rules)
 ├── cf_rules.py      listing and removing Cloudflare's rules
 ├── crowdsec.py      CrowdSec's API, blocklist and metrics
+├── cs_send.py       passing fail2ban's bans on to CrowdSec
 ├── report.py        the AbuseIPDB report text
 ├── geoip.py         DB-IP download and lookups
 ├── rdns.py          reverse DNS

@@ -142,10 +142,11 @@ function blockedBy(d) {
     const parts = [];
     if (cs.active_until) parts.push(['banned ', cdEl(cs.active_until)]);
     if (cs.listing) parts.push(['on the community blocklist', cs.listing.reason ? ` (${cs.listing.reason})` : '']);
+    if (cs.sent?.length) parts.push(act.length ? "has fail2ban's ban too" : "fail2ban's ban is being lifted");
     if (cs.allowlists?.length) parts.push('on an allowlist');
     // UNBAN clears CrowdSec too; without a fail2ban ban it needs its own button
     const btn = parts.length && !act.length && (cs.active_until || cs.listing) && state.session?.can_write ? h('button', { class: 'btn sm danger-o', onclick: () => doClear(d) }, 'CLEAR') : null;
-    rows.push(row('CrowdSec', !!(cs.active_until || cs.listing), parts.length ? parts.map((p, i) => [i ? ' · ' : '', p]) : 'no active decision', btn));
+    rows.push(row('CrowdSec', !!(cs.active_until || cs.listing || cs.sent?.length), parts.length ? parts.map((p, i) => [i ? ' · ' : '', p]) : 'no active decision', btn));
   }
   if (rule || e.enabled || e.cloudflare_events) {
     const on = rule ? rule.mode !== 'whitelist' : !!e.blocked;

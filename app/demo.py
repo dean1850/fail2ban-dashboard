@@ -345,6 +345,7 @@ class DemoCrowdSec:
         self.world = world
         self.db = db
         self.cleared: dict[str, float] = {}
+        self.sent: dict[tuple, dict] = {}  # fail2ban's bans that were passed on
         self.listed = [ip for ip in world.ips if ip.startswith("192.0.2.")]
 
     def alerts(self, **query) -> list[dict]:
@@ -360,7 +361,10 @@ class DemoCrowdSec:
             "SELECT ts, ip FROM events WHERE jail = 'crowdsec' AND action = 'Ban'")]
         day = int(now // 21600)
         rows += [((day - i) * 21600 + 900, self.world.ips[(day - i) * 37 % 480], False) for i in range(1, 60)]
-        return [self._alert(ts, ip, bans, now) for ts, ip, bans in rows]
+        return [self._alert(ts, ip, bans, now) for ts, ip, bans in rows] + list(self.sent.values())
+
+    def add_alerts(self, alerts: list[dict]) -> None:
+        self.sent.update({(a["source"]["value"], a["scenario"]): a for a in alerts})
 
     def _alert(self, ts: float, ip: str, bans: bool, now: float) -> dict:
         rnd = random.Random(f"{ts:.0f}|{ip}")
@@ -382,8 +386,11 @@ class DemoCrowdSec:
     def allowlists(self) -> list[dict]:
         return [{"name": "home", "items": [{"value": "198.51.100.200", "description": "Home connection"}]}]
 
-    def delete_decisions(self, ip: str) -> int:
-        self.cleared[ip] = time.time()
+    def delete_decisions(self, ip: str, scenario: str | None = None, **only) -> int:
+        for key in [k for k in self.sent if k[0] == ip and scenario in (None, k[1])]:
+            del self.sent[key]
+        if scenario is None:
+            self.cleared[ip] = time.time()
         return 1
 
     def metrics(self) -> str:
@@ -445,6 +452,9 @@ def make_demo_collector(settings: Settings, db: Database) -> Collector:
     collector.cf_rules = CloudflareRules(api, zones, active_fn=collector.active_by_ip, bans_known=lambda: True,
                                          notify=collector.notify)
     client = DemoCrowdSec(world, db)
-    collector.crowdsec = CrowdSec(db, client, 10, settings.retention_days, notify=collector.notify)
+    with db.write() as w:
+        w.execute("DELETE FROM cs_sent")  # the stand-in starts empty
+    collector.crowdsec = CrowdSec(db, client, 10, settings.retention_days, notify=collector.notify,
+                                  bans=collector.current_bans, skip=lambda ip: collector.edge.ineligible(ip))
     _seed_stopped(db, client)
     return collector
