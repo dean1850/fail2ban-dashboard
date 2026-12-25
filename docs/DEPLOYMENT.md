@@ -240,7 +240,7 @@ CrowdSec can tell fail2ban what it catches, but it doesn't hear about the addres
 CROWDSEC_SEND_BANS=true
 ```
 
-Run `docker compose up -d`, and that's all. The dashboard uses the CrowdSec login from above and fail2ban's [socket](#fail2bans-socket-live-bans-and-the-unban-button), and there is nothing to change in CrowdSec or fail2ban. Its log says `CrowdSec: passed on 3 bans from fail2ban`, and the card of a banned IP says **has fail2ban's ban too** next to **CrowdSec**.
+Run `docker compose pull && docker compose up -d`, and that's all (it needs version 2.3.0 or later). The dashboard uses the CrowdSec login from above and fail2ban's [socket](#fail2bans-socket-live-bans-and-the-unban-button), and there is nothing to change in CrowdSec or fail2ban. Its log says `CrowdSec: passed on 3 bans from fail2ban`, and the card of a banned IP says **has fail2ban's ban too** next to **CrowdSec**.
 
 It's worth it if something blocks the addresses CrowdSec lists, such as its blocker ("bouncer") for Nginx Proxy Manager. That one sees the visitor's real address, so it also stops visitors who come through Cloudflare, which a ban in your server's firewall can't.
 

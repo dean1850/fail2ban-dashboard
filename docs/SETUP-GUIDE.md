@@ -71,7 +71,7 @@ flowchart TB
 1. **fail2ban** reads the log as it is written. Five wrong passwords in ten minutes, or one request for a file only an attacker looks for, and it bans the address.
 2. **The dashboard** sees the ban and adds a block rule for that address at Cloudflare. From now on they are stopped at the door. When the ban ends, the rule goes too.
 
-**CrowdSec** is an optional second guard. It reads the same log for patterns fail2ban doesn't look for, such as someone trying one page after another that doesn't exist, and hands what it finds to fail2ban.
+**CrowdSec** is an optional second guard. It reads the same log for patterns fail2ban doesn't look for, such as someone trying one page after another that doesn't exist, and hands what it finds to fail2ban. If you like, it gets fail2ban's bans in return ([step 11.5](#115-optional-pass-fail2bans-bans-on-to-crowdsec)).
 
 ### Why block at Cloudflare and not only at home?
 
@@ -1075,6 +1075,40 @@ docker compose up -d
 
 ✅ **Check:** the **CROWDSEC** light is green. The test address is on the **THREATS** tab: open it and press **UNBAN**, which clears it in fail2ban and CrowdSec together.
 
+### 11.5 Optional: pass fail2ban's bans on to CrowdSec
+
+So far it goes one way: CrowdSec tells fail2ban what it catches. With one more line, CrowdSec also hears about every address that fail2ban bans.
+
+**Do you need it?** Only if something blocks for CrowdSec, such as its blocker ("bouncer") for Nginx Proxy Manager, or a second server that uses the same CrowdSec. With just what this guide sets up you can skip it: Cloudflare already turns away everyone fail2ban bans.
+
+```bash
+cd ~/docker/fail2ban-dashboard
+nano .env
+```
+
+Add this at the end:
+
+```ini
+CROWDSEC_SEND_BANS=true
+```
+
+Then get the newest dashboard, because this needs version 2.3.0 or later, and restart it:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+That's all. There is nothing to change in CrowdSec or fail2ban.
+
+✅ **Check:** point at the **CROWDSEC** light. Its text now also counts the **bans from fail2ban** (0 is fine if nobody is banned right now). To see it happen, attack yourself from your phone once more, as in [step 10](#10-test-that-everything-works). On the card of your phone's address, **CrowdSec** says **has fail2ban's ban too**.
+
+- **Unbanning** stays the same: **UNBAN** lifts it everywhere.
+- **Never passed on:** your home's address and anything else in `IGNORE_IPS` or on the allowlist from [step 11.2](#112-tell-it-who-you-are), private addresses, Cloudflare's, and what CrowdSec caught itself.
+- **Who sees them:** only your own CrowdSec. It doesn't share these bans with its network, unless you link it to CrowdSec's online console.
+- **Changed your mind?** Set the line to `false` and run `docker compose up -d`. The dashboard takes its bans out of CrowdSec again.
+
+The [deployment guide](DEPLOYMENT.md#passing-fail2bans-bans-on-to-crowdsec) has the details.
+
 ---
 
 ## 12. Looking after it
@@ -1259,9 +1293,7 @@ No. fail2ban alone does the job. CrowdSec adds more attack patterns and the shar
 <details>
 <summary><b>When fail2ban bans someone, does CrowdSec know?</b></summary>
 
-Not by itself. CrowdSec tells fail2ban what it catches, not the other way round. With this guide's setup it doesn't need to, because Cloudflare already turns away everyone fail2ban bans.
-
-If you'd like it to know anyway, for example because you also use a CrowdSec blocker, add `CROWDSEC_SEND_BANS=true` to the dashboard's `.env` and run `docker compose up -d`. The bans go to your own CrowdSec and aren't shared with its community. [More about it](DEPLOYMENT.md#passing-fail2bans-bans-on-to-crowdsec)
+Only if you turn that on, with one line: see [step 11.5](#115-optional-pass-fail2bans-bans-on-to-crowdsec). Without it the news travels one way: CrowdSec tells fail2ban what it catches.
 
 </details>
 
